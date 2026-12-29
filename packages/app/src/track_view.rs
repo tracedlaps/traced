@@ -2,11 +2,7 @@
 //! Its lines are worked out once per track, no finer than they're seen: Rune works a translucent stroke out again
 //! from every point, whenever it's painted. Stroke widths are in points whatever the zoom.
 
-use std::{
-    cell::RefCell,
-    rc::Rc,
-    sync::{Arc, Weak},
-};
+use std::sync::{Arc, Mutex, Weak};
 
 use geo::{LineString, Simplify};
 use rune::{Curve, Cx, El, LineCap, Path, Shape, ShapeGradient, canvas, canvas_with, el};
@@ -80,19 +76,28 @@ impl Fit {
     }
 }
 
+static KEPT: Mutex<Vec<(Weak<Track>, Arc<Drawing>)>> = Mutex::new(Vec::new());
+
 impl Drawing {
     /// `track`'s, kept for as long as the track is.
-    pub fn of(track: &Arc<Track>) -> Rc<Self> {
-        thread_local!(static CACHE: RefCell<Vec<(Weak<Track>, Rc<Drawing>)>> = const { RefCell::new(Vec::new()) });
-        CACHE.with_borrow_mut(|cache| {
-            if let Some((_, d)) = cache.iter().find(|(t, _)| t.as_ptr() == Arc::as_ptr(track)) {
-                return d.clone();
-            }
-            cache.retain(|(t, _)| t.strong_count() > 0);
-            let d = Rc::new(Self::new(track));
-            cache.push((Arc::downgrade(track), d.clone()));
+    pub fn of(track: &Arc<Track>) -> Arc<Self> {
+        Self::kept(track).unwrap_or_else(|| {
+            // Not while holding them: the UI may want another.
+            let d = Arc::new(Self::new(track));
+            let mut kept = KEPT.lock().unwrap();
+            kept.retain(|(t, _)| t.strong_count() > 0);
+            kept.push((Arc::downgrade(track), d.clone()));
             d
         })
+    }
+
+    pub fn kept(track: &Arc<Track>) -> Option<Arc<Self>> {
+        KEPT.lock().unwrap().iter().find(|(t, _)| t.as_ptr() == Arc::as_ptr(track)).map(|(_, d)| d.clone())
+    }
+
+    /// Works `tracks`' out, for the UI to find them done.
+    pub fn prepare(tracks: &[Arc<Track>]) {
+        tracks.iter().for_each(|t| _ = Self::of(t));
     }
 
     fn new(track: &Track) -> Self {
@@ -257,8 +262,8 @@ mod tests {
         let tracks = crate::storage::Storage::memory().tracks();
         let first = Drawing::of(&tracks[0]);
         assert_eq!((first.sectors.len(), first.arrows.is_empty()), (3, false));
-        assert!(Rc::ptr_eq(&first, &Drawing::of(&tracks[0].clone())));
-        assert!(!Rc::ptr_eq(&first, &Drawing::of(&tracks[1])));
+        assert!(Arc::ptr_eq(&first, &Drawing::of(&tracks[0].clone())));
+        assert!(!Arc::ptr_eq(&first, &Drawing::of(&tracks[1])));
     }
 
     /// However many points it has: strokes are worked out from every one.

@@ -13,6 +13,7 @@ use crate::{
     recorder::Recorder,
     screens::{self, *},
     storage::Storage,
+    track_view::Drawing,
     units::Units,
     update::{self, Release},
 };
@@ -185,6 +186,8 @@ impl State {
         self.live_map = MapView::load(storage);
         self.onboarded = storage.setting("onboarded").as_deref() == Some("1");
         self.saved_tracks = storage.tracks();
+        let tracks = self.saved_tracks.clone();
+        std::thread::spawn(move || Drawing::prepare(&tracks));
         self.recordings = storage.recordings();
     }
 
