@@ -16,6 +16,7 @@ use crate::{
     state::{Route, State},
     storage::Storage,
     theme::{self, BORDER, GAP, Palette, SMALL_GAP, theme},
+    track_view::Drawing,
     units::Units,
     widgets::{self, Kind, Press},
 };
@@ -329,7 +330,12 @@ fn leave(s: &mut State, r: Route) {
 fn store(s: &mut State, failed: fn() -> String, change: impl FnOnce(&Storage) -> Option<()> + Send + 'static) {
     s.editor.busy = true;
     let storage = s.storage.clone();
-    let work = async move { change(&storage).map(|()| (storage.tracks(), storage.recordings())) };
+    let work = async move {
+        change(&storage)?;
+        let tracks = storage.tracks();
+        Drawing::prepare(&tracks);
+        Some((tracks, storage.recordings()))
+    };
     bg::run(work, move |s, done| {
         // Not if it was left meanwhile, for another track or not.
         let here = mem::take(&mut s.editor.busy) && matches!(s.route(), Route::NewTrack | Route::EditTrack(_));
@@ -556,6 +562,18 @@ mod tests {
         press(&mut rt, "Delete track");
         test::until(&mut rt, |s| *s.route() == Route::Tracks);
         assert!(rt.state.storage.load_spec(id).is_none() && rt.state.saved_tracks.iter().all(|t| t.uuid != id));
+    }
+
+    /// Long ones take a while, for each track: not on the UI thread.
+    #[test]
+    fn a_save_comes_back_with_the_drawings_done() {
+        let mut rt = opened(0);
+        let was = rt.state.saved_tracks[0].clone();
+        super::save(&mut rt.state);
+        let wait = || std::thread::sleep(std::time::Duration::from_millis(10));
+        assert!((0..300).any(|_| bg::drain(&mut rt.state) || (wait(), false).1));
+        let tracks = &rt.state.saved_tracks;
+        assert!(!Arc::ptr_eq(&was, &tracks[0]) && tracks.iter().all(|t| Drawing::kept(t).is_some()));
     }
 
     #[test]

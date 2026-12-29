@@ -487,6 +487,15 @@ impl Recorder {
     pub fn resume(&mut self) {
         self.permission = self.device.permission();
     }
+
+    /// Whether what the last start was refused for is no longer so.
+    pub fn put_right(&self) -> bool {
+        match self.refused {
+            Some(GpsError::PermissionDenied) => self.permission == Some(Permission::Granted),
+            Some(GpsError::LocationDisabled) => self.device.gps.as_ref().is_some_and(|gps| gps.location_enabled().unwrap_or(false)),
+            _ => false,
+        }
+    }
 }
 
 impl Run {
@@ -906,21 +915,36 @@ mod tests {
     }
 
     #[test]
-    fn allowed_in_settings_the_refusal_goes_and_a_capture_starts() {
-        for (route, running) in [(Route::Speed, false), (Route::RecordTrack, true)] {
-            let mut rt = test::app();
-            rt.state.show(route);
-            phone(&mut rt, Some((Permission::Blocked, true)), Check::default());
-            rt.state.start_capture();
-            test::until(&mut rt, |s| s.recorder.refused.is_some());
-            rt.state.resume();
-            assert!(rt.state.recorder.refused.is_some(), "still blocked");
-            phone(&mut rt, Some((Permission::Granted, true)), Check::default());
-            rt.state.resume();
-            assert!(rt.state.recorder.refused.is_none());
-            assert_eq!(rt.state.recorder.starting, running);
-            test::until(&mut rt, |s| !s.recorder.starting && s.recorder.run.is_some() == running);
+    fn put_right_in_settings_the_refusal_goes_and_a_capture_starts() {
+        for gps in [(Permission::Blocked, true), (Permission::Granted, false)] {
+            for (route, running) in [(Route::Speed, false), (Route::RecordTrack, true)] {
+                let mut rt = test::app();
+                rt.state.show(route);
+                phone(&mut rt, Some(gps), Check::default());
+                rt.state.start_capture();
+                test::until(&mut rt, |s| s.recorder.refused.is_some());
+                rt.state.resume();
+                assert!(rt.state.recorder.refused.is_some(), "still so");
+                phone(&mut rt, Some((Permission::Granted, true)), Check::default());
+                rt.state.resume();
+                assert!(rt.state.recorder.refused.is_none());
+                assert_eq!(rt.state.recorder.starting, running);
+                test::until(&mut rt, |s| !s.recorder.starting && s.recorder.run.is_some() == running);
+            }
         }
+    }
+
+    /// As from the quick settings.
+    #[test]
+    fn with_location_switched_on_without_leaving_start_works_at_once() {
+        let mut rt = test::app();
+        rt.state.show(Route::Speed);
+        phone(&mut rt, Some((Permission::Granted, false)), Check::default());
+        rt.state.start(None);
+        test::until(&mut rt, |s| s.recorder.refused.is_some());
+        phone(&mut rt, Some((Permission::Granted, true)), Check::default());
+        rt.click_by_role("button", "Start");
+        test::until(&mut rt, |s| *s.route() == Route::Live);
     }
 
     #[test]

@@ -138,8 +138,9 @@ recordings. The worst frame, and how many took over 1 ms:
 
 | | before | after |
 |---|---|---|
-| tap on Tracks | 1,016 ms the first time, 973 again | 33 ms, 8 |
+| tap on Tracks | 1,016 ms the first time, 973 again | 10 ms, 7 |
 | tap from Tracks to Speed | 973 ms | 4 ms |
+| a new track saved: Tracks shown | 1,012 ms | under 2 ms |
 | swipe to Tracks | 1,047 ms | 5 ms (1 frame) |
 | swipe from Tracks to History | 973 ms | 1 ms (1 frame) |
 | Live, following (median) | 66 ms | 0.4 ms |
@@ -148,8 +149,14 @@ recordings. The worst frame, and how many took over 1 ms:
 | Share | 4 ms | 3 ms |
 | instances on Tracks | 73,141 | 418 |
 
+`Drawing`s are worked out off the UI thread, at launch and with a save (`Drawing::prepare`): every track is a new `Arc`
+after one. Pressing Save still takes 60 ms, as anything on the editor does with a draft of 5,000 points: that's the map.
+
 Simplifying alone left 11 to 22 frames of 2 to 4 ms in each swipe; the cache takes them away. With 40 tracks only the view
 grew, from 0.7 ms to 1.8: the cards out of sight aren't painted, so they aren't virtual.
+
+`Layout::view_box` fits the waypoints, not the curve between them, which was cut off on Live with few waypoints: `Drawing`
+sets it from the curve. The Dioxus app has the same `Layout`, and so likely the same cut.
 
 ## Parity rows
 

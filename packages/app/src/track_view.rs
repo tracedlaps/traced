@@ -2,11 +2,7 @@
 //! Its lines are worked out once per track, no finer than they're seen: Rune works a translucent stroke out again
 //! from every point, whenever it's painted. Stroke widths are in points whatever the zoom.
 
-use std::{
-    cell::RefCell,
-    rc::Rc,
-    sync::{Arc, Weak},
-};
+use std::sync::{Arc, Mutex, Weak};
 
 use geo::{LineString, Simplify};
 use rune::{Curve, Cx, El, LineCap, Path, Shape, ShapeGradient, canvas, canvas_with, el};
@@ -80,23 +76,32 @@ impl Fit {
     }
 }
 
+static KEPT: Mutex<Vec<(Weak<Track>, Arc<Drawing>)>> = Mutex::new(Vec::new());
+
 impl Drawing {
     /// `track`'s, kept for as long as the track is.
-    pub fn of(track: &Arc<Track>) -> Rc<Self> {
-        thread_local!(static CACHE: RefCell<Vec<(Weak<Track>, Rc<Drawing>)>> = const { RefCell::new(Vec::new()) });
-        CACHE.with_borrow_mut(|cache| {
-            if let Some((_, d)) = cache.iter().find(|(t, _)| t.as_ptr() == Arc::as_ptr(track)) {
-                return d.clone();
-            }
-            cache.retain(|(t, _)| t.strong_count() > 0);
-            let d = Rc::new(Self::new(track));
-            cache.push((Arc::downgrade(track), d.clone()));
+    pub fn of(track: &Arc<Track>) -> Arc<Self> {
+        Self::kept(track).unwrap_or_else(|| {
+            // Not while holding them: the UI may want another.
+            let d = Arc::new(Self::new(track));
+            let mut kept = KEPT.lock().unwrap();
+            kept.retain(|(t, _)| t.strong_count() > 0);
+            kept.push((Arc::downgrade(track), d.clone()));
             d
         })
     }
 
+    pub fn kept(track: &Arc<Track>) -> Option<Arc<Self>> {
+        KEPT.lock().unwrap().iter().find(|(t, _)| t.as_ptr() == Arc::as_ptr(track)).map(|(_, d)| d.clone())
+    }
+
+    /// Works `tracks`' out, for the UI to find them done.
+    pub fn prepare(tracks: &[Arc<Track>]) {
+        tracks.iter().for_each(|t| _ = Self::of(t));
+    }
+
     fn new(track: &Track) -> Self {
-        let layout = Layout::new(track);
+        let mut layout = Layout::new(track);
         // `Layout` keeps its paths to itself, but writes them out.
         let markup = layout.markup(None, None);
         let paths = |class: &str| {
@@ -106,6 +111,12 @@ impl Drawing {
         };
         let all = |paths: &[Path], within| paths.iter().map(|path| simplified(path, within)).collect::<Vec<_>>();
         let (outline, sectors) = (simplified(&paths("outline")[0], OFF), all(&paths("sector"), OFF));
+        // `Layout` leaves room round the waypoints, but between them the curve goes further out.
+        let points = outline.subpaths.iter().flat_map(|s| &s.points);
+        let ends = points.fold([f32::MAX, f32::MAX, f32::MIN, f32::MIN], |[a, b, c, d], &[x, y]| [a.min(x), b.min(y), c.max(x), d.max(y)]);
+        let [x0, y0, x1, y1] = ends.map(f64::from);
+        let pad = 0.05 * (x1 - x0).max(y1 - y0);
+        layout.view_box = [x0 - pad, y0 - pad, x1 - x0 + 2.0 * pad, y1 - y0 + 2.0 * pad];
         let off = THUMB_OFF / f64::from(Fit::whole(layout.view_box, THUMB_SIZE).scale);
         Self { small: (simplified(&outline, off), all(&sectors, off)), outline, sectors, arrows: paths("arrow"), layout }
     }
@@ -257,8 +268,19 @@ mod tests {
         let tracks = crate::storage::Storage::memory().tracks();
         let first = Drawing::of(&tracks[0]);
         assert_eq!((first.sectors.len(), first.arrows.is_empty()), (3, false));
-        assert!(Rc::ptr_eq(&first, &Drawing::of(&tracks[0].clone())));
-        assert!(!Rc::ptr_eq(&first, &Drawing::of(&tracks[1])));
+        assert!(Arc::ptr_eq(&first, &Drawing::of(&tracks[0].clone())));
+        assert!(!Arc::ptr_eq(&first, &Drawing::of(&tracks[1])));
+    }
+
+    #[test]
+    fn the_curve_between_waypoints_is_in_view() {
+        let d = Drawing::of(&Arc::new(test::winding(5, 0).build().unwrap()));
+        let [x, y, w, h] = d.layout.view_box;
+        for &at in d.outline.subpaths.iter().flat_map(|s| &s.points) {
+            let [px, py] = at.map(f64::from);
+            let room = [px - x, x + w - px, py - y, y + h - py].into_iter().fold(f64::MAX, f64::min);
+            assert!(room > 0.045 * w.max(h), "{room} m at {at:?}");
+        }
     }
 
     /// However many points it has: strokes are worked out from every one.
