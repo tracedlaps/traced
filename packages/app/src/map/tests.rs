@@ -1,13 +1,13 @@
 //! The map on a screen of its own: under an "Up" that steals sideways drags as the tabs do, in a page that scrolls.
 //! `cargo test -p app map::tests::<name> -- --ignored --nocapture` runs what's for the eye: `snaps` renders the scenes
-//! to `target/snaps/map-*.png`, `real_tiles` a few of the servers' tiles, `frame_times` prints them (`--profile app-release`).
+//! to `target/snaps/map-*.png`, `real_services` those with real tiles, `frame_times` prints them (`--profile app-release`).
 
 use std::{
     sync::atomic::{AtomicBool, Ordering},
     time::Duration,
 };
 
-use rune::{App, AppSpec, Cx, Env, Runtime, TouchPhase, WheelEvent, encode_png_rgba8, tooling::HeadlessStepperConfig};
+use rune::{App, AppSpec, Cx, Env, Ime, Key, Runtime, TouchPhase, WheelEvent, encode_png_rgba8, tooling::HeadlessStepperConfig};
 
 use super::*;
 use crate::{draft::Draft, prefs::Language, theme::theme, tracks::PRESETS, widgets};
@@ -241,6 +241,10 @@ fn a_wheel_zooms_about_the_pointer_to_19() {
 fn markers_tap_drag_and_insert() {
     two_points();
     let mut rt = app();
+    // Zoomed out a little without laying it out again: markers keep their size and place.
+    demo().map.cam.zoom_at(0.8, [200.0, 300.0]);
+    frames(&mut rt, 1);
+    assert_ne!(demo().map.base, demo().map.cam);
     let (cam, a, b) = (demo().map.cam, at(0), at(1));
     tap(&mut rt, b);
     assert_eq!(demo().events, [MapEvent::TapMarker(1)]);
@@ -249,6 +253,7 @@ fn markers_tap_drag_and_insert() {
     finger(&mut rt, [a[0] + 9.0, a[1]], [a[0] + 49.0, a[1] - 60.0], 5, false);
     let dot = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("point-0")).unwrap().rect;
     assert!(close([dot[0] + 20.0, dot[1] + 20.0], [a[0] + 40.0, a[1] - 60.0]), "{dot:?} from {a:?}");
+    assert_eq!(dot[2].round(), TOUCH);
     assert_eq!(demo().events.len(), 1, "told once lifted");
     rt.touch(1, TouchPhase::Ended, a[0] + 49.0, a[1] - 60.0, rt.clock());
     frames(&mut rt, 1);
@@ -451,8 +456,17 @@ fn snaps() {
 }
 
 #[test]
-#[ignore = "fetches a view's tiles from Esri and OpenStreetMap"]
-fn real_tiles() {
+#[ignore = "asks Esri, OpenStreetMap and Nominatim"]
+fn real_services() {
+    let mut rt = app();
+    rt.click_by_role("textbox", "Search for a place");
+    rt.ime(Ime::Commit("Mondercange, Luxembourg".into()));
+    rt.key(Key::Enter.into());
+    until(&mut rt, || !demo().map.places.is_empty());
+    println!("{:?}", demo().map.places);
+    bg::run(street_at(demo().map.places[0].at), |_, name| demo().map.note = name);
+    until(&mut rt, || demo().map.note.is_some());
+    println!("{:?}", demo().map.note);
     for scene in ["real-satellite", "real-streets"] {
         snap(scene, scene, HeadlessStepperConfig::default().size(412.0, 915.0).dark(true), Language::English);
     }
@@ -461,11 +475,18 @@ fn real_tiles() {
 #[test]
 #[ignore = "prints times"]
 fn frame_times() {
+    for waypoints in [40, 300] {
+        println!("{waypoints} waypoints, a 20-minute path at 10 Hz:");
+        *demo() = Demo::default();
+        time_frames(waypoints);
+    }
+}
+
+fn time_frames(n: usize) {
     let mut stepper = App::new(spec()).headless_stepper(HeadlessStepperConfig::default().size(412.0, 915.0).scale(2.625)).unwrap();
     let d = demo();
     preset();
-    // 300 waypoints and a 20-minute path at 10 Hz.
-    let (a, n) = (d.view.points.clone(), 300);
+    let a = d.view.points.clone();
     let along = |i: usize, n: usize| {
         let at = i as f64 / n as f64 * a.len() as f64;
         waypoint(lerp(world(a[at as usize % a.len()]), world(a[(at as usize + 1) % a.len()]), at.fract()))
