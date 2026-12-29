@@ -36,7 +36,8 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     theme::set_text_scale(cx.system_text_scale());
     i18n::apply(s.language, cx.system_languages());
     if s.shown_in.replace(i18n::lang()) != i18n::lang() {
-        bg::post().wake(); // for `poll` to see it
+        s.recorder.show(s.units);
+        bg::post().wake(); // `poll` checks for updates in it
     }
     let p = theme::theme(s, cx);
     cx.foreground(p.fg);
@@ -116,6 +117,25 @@ pub mod test {
 
     pub fn app_at(size: (f32, f32), dark: bool) -> Runtime<State> {
         rune::App::new(crate::spec()).headless_runtime(size, Env::new(dark, 1.0))
+    }
+
+    #[test]
+    fn follows_the_system_while_open() {
+        let mut rt = app();
+        rt.state.show(crate::state::Route::Speed);
+        let tab = |rt: &mut Runtime<State>| {
+            rt.frame(0.0);
+            rt.elements().into_iter().find(|e| e.role == "tab").map(|e| (e.label.unwrap(), e.rect))
+        };
+        let (label, [_, y, _, h]) = tab(&mut rt).unwrap();
+        assert_eq!((label.as_str(), y + h), ("History", 915.0));
+        rt.set_languages(["pt-PT"]);
+        rt.set_system_text_scale(1.5);
+        rt.set_safe_area([30.0, 0.0, 20.0, 0.0]);
+        let (label, [_, y, _, taller]) = tab(&mut rt).unwrap();
+        assert_eq!((label.as_str(), y + taller, taller > h), ("Histórico", 895.0, true));
+        rt.set_keyboard_inset(300.0);
+        assert!(tab(&mut rt).is_none(), "the keyboard takes the tabs' place");
     }
 
     /// Frames until `done`, for work on other threads.

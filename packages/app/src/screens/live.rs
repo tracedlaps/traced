@@ -1,7 +1,7 @@
 //! The recording as it happens.
 //! A stub with the real contract: the speed, the track, the lap clock and Stop.
 
-use rune::{Cx, El, Tx, el, text};
+use rune::{Cx, El, el, text};
 use traced_core::{gps::GPSFix, track::LiveStatus};
 
 use crate::{
@@ -25,11 +25,11 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .child(el().w_full().grow(1.0).min_h(0.0).children(live_track(p, cx, &s.recorder, s.live_map)))
         .child(number(theme::clock(), &live.lap))
         .child(number(theme::small(), &live.status).color(p.muted))
-        .child(widgets::button(p, widgets::Kind::Stop, t!("stop")).press_if(true, |s: &mut State, _: &mut Tx| s.stop()))
+        .child(widgets::button(p, widgets::Kind::Stop, t!("stop")).press_if(true, |s: &mut State| s.stop()))
 }
 
 /// Into a lap on the first preset, 200 m from its start.
-fn timed(s: &mut State) {
+pub fn timed(s: &mut State) {
     s.show(Route::Live);
     let track = s.saved_tracks[0].clone();
     let mut run = Run::still(Kind::Recording, Some(track.clone()));

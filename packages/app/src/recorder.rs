@@ -3,6 +3,7 @@
 
 use std::{
     cell::{Cell, RefCell},
+    rc::Rc,
     sync::Arc,
     time::Duration,
 };
@@ -17,7 +18,7 @@ use traced_core::{
         GPSFix, GpsError, GpsProvider, GpsStatus,
         mock::{MockGPSConfig, MockGPSProvider},
     },
-    imu::GForceSnapshot,
+    imu::{GForceSnapshot, GPeaks},
     recorder::{self, Recording, RecordingSummary, Sources},
     speedometer::SpeedometerSnapshot,
     track::{LiveSessionSnapshot, LiveStatus, Track, Waypoint},
@@ -126,8 +127,7 @@ pub struct Handles {
     pub sector: LiveText,
     pub delta: LiveText,
     pub dot: Dot,
-    /// Bumped with each new `Run::g`.
-    pub g: LiveRev,
+    pub dial: Dial,
 }
 
 impl Default for Handles {
@@ -143,7 +143,41 @@ impl Default for Handles {
             sector: text(),
             delta: text(),
             dot: Dot::default(),
-            g: LiveRev::new(),
+            dial: Dial::default(),
+        }
+    }
+}
+
+/// The g-dial's moving parts: a ball in a bowl, rolling opposite the acceleration.
+pub struct Dial {
+    /// The ball's place from the middle, in points: `Dial::BOWL` at 1 g or more.
+    pub ball: Live<[f32; 2]>,
+    /// The g now on each side it rolls to: up (braking), down, left (turning right) and right.
+    pub sides: [LiveText; 4],
+    /// Each side's most so far, and its revision, for a canvas to redraw by.
+    pub peaks: Rc<Cell<GPeaks>>,
+    pub peaks_rev: LiveRev,
+}
+
+impl Default for Dial {
+    fn default() -> Self {
+        let sides = std::array::from_fn(|_| LiveText::new("0.0"));
+        Self { ball: Live::new([0.0; 2]), sides, peaks: Rc::default(), peaks_rev: LiveRev::new() }
+    }
+}
+
+impl Dial {
+    pub const BOWL: f32 = 35.0;
+
+    pub fn show(&self, g: GForceSnapshot) {
+        let (lat, lon) = (g.lateral_g, g.longitudinal_g);
+        let k = Self::BOWL / lat.hypot(lon).max(1.0);
+        self.ball.set([-lat * k, lon * k]);
+        for (side, g) in self.sides.iter().zip([-lon, lon, lat, -lat]) {
+            side.set(format!("{:.1}", g.max(0.0).abs()));
+        }
+        if self.peaks.replace(g.peaks) != g.peaks {
+            self.peaks_rev.bump();
         }
     }
 }
@@ -273,6 +307,11 @@ impl Recorder {
         self.starting || self.run.is_some()
     }
 
+    /// Whether a drive is being recorded, not replayed or traced.
+    pub fn recording(&self) -> bool {
+        matches!(&self.run, Some(Run { kind: Kind::Recording, .. }))
+    }
+
     /// The saved recording being replayed.
     pub fn replaying(&self) -> Option<Uuid> {
         match self.run.as_ref()?.kind {
@@ -288,11 +327,8 @@ impl Recorder {
     /// Reads what's running, for `poll`: whether the view must be rebuilt.
     pub fn poll(&mut self, units: Units) -> bool {
         let rebuild = self.run.as_mut().is_some_and(|run| {
-            let (shape, g) = (run.shape(), run.g);
+            let shape = run.shape();
             run.read();
-            if run.g != g {
-                self.live.g.bump();
-            }
             run.shape() != shape
         });
         self.show(units);
@@ -310,6 +346,9 @@ impl Recorder {
         live.top.set(units.speed(run.speed.top_speed_ms));
         live.average.set(units.speed(run.speed.average_speed_ms));
         live.distance.set(units.distance(run.speed.distance_m));
+        if let Some(g) = run.g {
+            live.dial.show(g);
+        }
         if let Some(session) = run.session {
             if let LiveStatus::InProgress { lap_anchor, sector_anchor, .. } = session.status {
                 let since = |anchor| lap_time(run.clock.now().saturating_duration_since(anchor).as_secs_f64());
@@ -691,8 +730,10 @@ mod tests {
     fn a_drive_is_recorded_without_frames_and_saved() {
         let mut rt = started();
         let id = RUNNING.with_borrow(|r| r.as_ref().unwrap().saved.unwrap());
+        rt.state.push(Route::History);
         std::thread::sleep(Duration::from_millis(2500));
         assert!(rt.state.storage.fixes(id).len() >= 2, "journalled as they come, with no frame drawn");
+        rt.click_by_role("button", "Recording · back to live");
         test::until(&mut rt, |s| s.recorder.live.speed.get().parse::<f64>().is_ok_and(|v| v > 0.0));
         rt.click_by_role("button", "Stop");
         assert_eq!(*rt.state.route(), Route::Results);
@@ -789,6 +830,29 @@ mod tests {
         assert_eq!(rt.state.recordings.len(), 0, "a replay isn't saved");
     }
 
+    #[test]
+    fn a_trimmed_replay_skips_to_the_start() {
+        let mut rt = test::app();
+        let id = saved_drive(&rt.state, &rt.state.saved_tracks[0].clone(), 130);
+        let from = rt.state.storage.fixes(id)[60].timestamp;
+        rt.state.replay(id, None, Some((from, from + TimeDelta::seconds(10))));
+        // It leads in with 3 s.
+        test::until(&mut rt, |s| {
+            s.recorder.run.as_ref().is_some_and(|r| r.fix.is_some_and(|f| from - f.timestamp <= TimeDelta::seconds(4)))
+        });
+    }
+
+    #[test]
+    fn records_without_a_track() {
+        let mut rt = test::app();
+        rt.state.show(Route::Speed);
+        rt.state.start(None);
+        test::until(&mut rt, |s| s.recorder.run.as_ref().is_some_and(|r| r.fix.is_some()));
+        rt.state.stop();
+        test::until(&mut rt, |s| s.recorder.last_summary.is_some());
+        assert!(rt.state.recordings[0].session.is_none());
+    }
+
     /// A recording of `secs` seconds round `track` at 72 km/h.
     fn saved_drive(s: &State, track: &Track, secs: i64) -> Uuid {
         let from = Utc::now();
@@ -823,6 +887,15 @@ mod tests {
         rt.state.back();
         test::until(&mut rt, |s| !s.recorder.starting);
         assert!(rt.state.recorder.run.is_none(), "left before it started");
+    }
+
+    #[test]
+    fn the_dials_ball_rolls_opposite_and_stays_in_the_bowl() {
+        let dial = Dial::default();
+        dial.show(GForceSnapshot { longitudinal_g: -0.5, aligned: true, ..Default::default() });
+        assert_eq!((dial.ball.get(), &*dial.sides[0].get(), &*dial.sides[1].get()), ([0.0, -17.5], "0.5", "0.0"));
+        dial.show(GForceSnapshot { lateral_g: 2.0, peaks: GPeaks { right: 2.0, ..Default::default() }, ..Default::default() });
+        assert_eq!((dial.ball.get(), dial.peaks.get().right), ([-Dial::BOWL, 0.0], 2.0));
     }
 
     #[test]

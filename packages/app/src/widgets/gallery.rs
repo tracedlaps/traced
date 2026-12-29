@@ -3,7 +3,7 @@
 use rune::{El, col, el, row, text};
 
 use super::{Kind, Press, *};
-use crate::{prefs::Choice, state::State, theme::Palette, units::Units};
+use crate::{prefs::Choice, state::State, theme::Palette, track_view::thumb, units::Units};
 
 pub fn gallery(s: &State, p: &'static Palette) -> El {
     let swatch = |name: &str, color| {
@@ -42,6 +42,7 @@ pub fn gallery(s: &State, p: &'static Palette) -> El {
                 .child(number(crate::theme::split(), "−0.42", p.ahead))
                 .child(number(crate::theme::split(), "+1.30", p.behind)),
         )
+        .child(row().gap(GAP).children(s.saved_tracks.iter().map(|t| thumb(p, t))))
         .child(h2(p, t!("backup")))
         .child(body(p, t!("backup-note")))
         .child(small(p, t!("speedometer-idle", unit: Units::of(s).speed_unit())))

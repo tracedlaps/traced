@@ -108,6 +108,18 @@ impl Press for El {
     }
 }
 
+/// Sideways drags on this are its own: they don't swipe to another tab. Up and down still scrolls the page.
+/// What has an `on_drag` already is so; add `touch_drag_axis(true)` to let the page scroll under it.
+pub trait OwnSwipes {
+    fn own_swipes(self) -> El;
+}
+
+impl OwnSwipes for El {
+    fn own_swipes(self) -> El {
+        self.on_drag_any(|_, _| {}).touch_drag_axis(true)
+    }
+}
+
 /// Side by side, sharing the width equally; labels wrap rather than push each other out.
 pub fn equal_row(items: impl IntoIterator<Item = El>) -> El {
     row().gap(SMALL_GAP).children(items.into_iter().map(|item| item.grow(1.0).min_w(0.0)))
@@ -181,6 +193,7 @@ pub fn input(p: &Palette, edit: &TextEdit, placeholder: impl Into<String>, get: 
         .radius(RADIUS)
         .border(BORDER, p.line)
         .on_edit(get)
+        .own_swipes()
 }
 
 /// A muted label above its control.
