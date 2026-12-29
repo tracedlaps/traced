@@ -3,14 +3,19 @@
 
 use std::{cell::RefCell, collections::BTreeMap, rc::Rc, thread, time::Duration, time::Instant};
 
+use chrono::{DateTime, TimeDelta};
 use rune::{
     App, FrameGate, FrameObservation, StageBoundary, TouchPhase,
     tooling::{HeadlessStepper, HeadlessStepperConfig},
 };
 
+use traced_core::{gps::GPSFix, track::Waypoint};
+use uuid::Uuid;
+
 use crate::{
     draft::Draft,
     prefs::{Choice, MapView},
+    recorder::{Kind, Run},
     screens::{
         editor,
         report::{day, drive, record},
@@ -174,4 +179,87 @@ fn changes_of_screen() {
         b.run(10, |_, _| {});
         b.time(&format!("Live, {}", view.label()), 120, |_, _| {});
     }
+}
+
+/// The map as a finger moves it: in the editor, then under a drive being recorded, then under an hour's replay.
+#[test]
+#[ignore = "prints times"]
+fn the_map() {
+    let mut b = Bench::new();
+    b.stepper.state_mut().set_onboarded(true);
+    for n in [40, 300, 5000] {
+        println!("{n} points:");
+        b.show(Route::Import);
+        b.run(5, |_, _| {});
+        editor::edit(b.stepper.state_mut(), Draft::imported("New".into(), winding(n, 11).waypoint_list().to_vec()));
+        b.stepper.runtime_mut().invalidate();
+        b.run(60, |_, _| {});
+        let held = |s: &mut Stepper, id, phase, x, y| {
+            let rt = s.runtime_mut();
+            rt.touch(id, phase, x, y, rt.clock());
+        };
+        let phase = |i| if i == 0 { TouchPhase::Started } else { TouchPhase::Moved };
+        b.time("still", 30, |_, _| {});
+        // Back and forth, fast.
+        b.time("pan", 120, |s, i| held(s, 1, phase(i), 206.0 + 150.0 * (i as f32 / 12.0).sin(), 250.0 + i as f32 / 2.0));
+        held(&mut b.stepper, 1, TouchPhase::Cancelled, 0.0, 0.0);
+        let fit = |b: &mut Bench| {
+            b.run(5, |_, _| {});
+            b.stepper.runtime_mut().click_by_role("button", "Fit track");
+            b.run(30, |_, _| {});
+        };
+        fit(&mut b);
+        b.time("fling", 60, |s, i| match i {
+            0..6 => held(s, 1, phase(i), 206.0, 250.0 + 6.0 * i as f32),
+            6 => held(s, 1, TouchPhase::Ended, 206.0, 280.0),
+            _ => {}
+        });
+        fit(&mut b);
+        b.time("pinch", 120, |s, i| {
+            let apart = 90.0 - 60.0 * (i as f32 / 19.0).cos();
+            held(s, 1, phase(i), 206.0 - apart, 230.0);
+            held(s, 2, phase(i), 206.0 + apart, 230.0);
+        });
+        held(&mut b.stepper, 1, TouchPhase::Cancelled, 0.0, 0.0);
+        held(&mut b.stepper, 2, TouchPhase::Cancelled, 0.0, 0.0);
+        fit(&mut b);
+        let point = b.stepper.runtime().elements().into_iter().find(|e| e.key.as_deref() == Some("point-0")).unwrap().rect;
+        let from = [point[0] + 20.0, point[1] + 20.0];
+        b.time("drag a waypoint", 60, |s, i| held(s, 1, phase(i), from[0] - 60.0 * (i as f32 / 9.0).sin(), from[1]));
+        b.time("and let go", 10, |s, i| {
+            if i == 0 {
+                held(s, 1, TouchPhase::Ended, from[0], from[1] + 30.0);
+            }
+        });
+    }
+
+    let road = winding(3000, 11).waypoint_list().to_vec();
+    let fix = |w: &Waypoint| GPSFix { latitude: w.y(), longitude: w.x(), ..Default::default() };
+    println!("a drive of 3,000 points, 10 a second:");
+    b.show(Route::Import);
+    b.stepper.state_mut().recorder.run = Some(Run::still(Kind::Capture, None));
+    b.show(Route::RecordTrack);
+    let drive = |s: &mut Stepper, i: usize| {
+        if i.is_multiple_of(6) {
+            let run = s.state_mut().recorder.run.as_mut().unwrap();
+            let n = 2900 + i / 6;
+            (run.trace, run.fix) = (road[..n].into(), Some(fix(&road[n - 1])));
+        }
+    };
+    b.run(60, drive);
+    b.time("followed", 120, |s, i| drive(s, i + 60));
+    b.stepper.runtime_mut().click_by_role("button", "Fit track");
+    b.run(20, |_, _| {});
+    b.time("seen whole", 120, |s, i| drive(s, i + 180));
+
+    println!("a replay of an hour, at 10x:");
+    let at = |i| GPSFix { timestamp: DateTime::UNIX_EPOCH + TimeDelta::milliseconds(100 * i as i64), ..fix(&road[i % 3000]) };
+    b.stepper.state_mut().recorder.run = Some(Run::still(Kind::Replay(Uuid::nil(), (0..36_000).map(at).collect()), None));
+    let replay = |s: &mut Stepper, i: usize| s.state_mut().recorder.run.as_mut().unwrap().fix = Some(at(15_000 + 16 * i));
+    b.show(Route::Live);
+    b.run(60, replay);
+    b.time("followed", 120, |s, i| replay(s, i + 60));
+    b.stepper.runtime_mut().click_by_role("button", "Fit track");
+    b.run(20, |_, _| {});
+    b.time("seen whole", 120, |s, i| replay(s, i + 180));
 }

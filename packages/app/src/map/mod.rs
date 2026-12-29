@@ -13,6 +13,7 @@ pub mod tiles;
 
 use std::{
     cell::{Cell, RefCell},
+    collections::HashSet,
     rc::Rc,
     sync::Arc,
 };
@@ -24,7 +25,7 @@ use traced_core::track::{Track, Waypoint};
 
 pub use self::search::street_at;
 use self::{
-    camera::{Camera, World, bounds, lerp, waypoint, world},
+    camera::{Camera, MAX_ZOOM, World, bounds, lerp, waypoint, world},
     overlay::{Drive, Overlay},
     search::{Place, places},
     tiles::{Layer, Tiles},
@@ -38,6 +39,8 @@ use crate::{
 
 /// Travel before a press is a drag.
 const SLOP: f32 = 6.0;
+/// The squares plain waypoints share a handle in.
+const APART: f64 = 6.0;
 /// How fast a flung map slows down, per second.
 const FRICTION: f32 = 4.0;
 /// Seconds before asking again for tiles that failed.
@@ -61,8 +64,8 @@ pub struct Map {
     pressed: (Camera, bool),
     /// Points per second.
     fling: [f32; 2],
-    /// The handle under a finger.
-    held: Option<Handle>,
+    /// The handle under a finger, and where it was.
+    held: Option<(Handle, World)>,
     overlay: RefCell<Option<Rc<Overlay>>>,
     drive: Rc<RefCell<Drive>>,
     drive_rev: LiveRev,
@@ -366,13 +369,20 @@ impl Map {
         None
     }
 
-    /// One finger on a handle at `from`: drags it, or taps it. What it did, once lifted.
-    fn drag_handle(&mut self, (i, middle): Handle, from: World, d: &Drag, tx: &mut Tx) -> Option<MapEvent> {
+    /// One finger on the target around `at`: drags or taps the nearest of the handles `shown`, as targets overlap. What it did,
+    /// once lifted.
+    fn drag_handle(&mut self, at: World, shown: &[(Handle, World)], d: &Drag, tx: &mut Tx) -> Option<MapEvent> {
         let travelled = d.dx.hypot(d.dy) > SLOP;
         match d.phase {
             Phase::Down => {
                 self.stop();
-                self.held = Some((i, middle));
+                let [x, y] = self.cam.screen(at);
+                let finger = [x + d.x - d.w / 2.0, y + d.y - d.h / 2.0];
+                let off = |&(_, w): &(Handle, World)| {
+                    let [x, y] = self.cam.screen(w);
+                    (x - finger[0]).hypot(y - finger[1])
+                };
+                self.held = shown.iter().min_by(|a, b| off(a).total_cmp(&off(b))).copied();
             }
             Phase::Move => {
                 if travelled {
@@ -381,7 +391,7 @@ impl Map {
                 tx.live_only();
             }
             Phase::Up => {
-                self.held = None;
+                let ((i, middle), from) = self.held.take()?;
                 self.live.dragged.set([0.0; 2]);
                 let [x, y] = self.cam.screen(from);
                 let to = waypoint(if travelled { self.cam.world([x + d.dx, y + d.dy]) } else { from });
@@ -521,26 +531,10 @@ fn world_view(p: &'static Palette, m: &Map, v: &View, get: Get, on: fn(&mut Stat
         .children(m.drive.borrow().dot.map(|_| me))
 }
 
-/// The waypoints and, between those far enough apart, the handles to insert one.
+/// The waypoints and, between those far enough apart, the handles to insert one. Of plain waypoints within `APART`, one shows
+/// for all until zoomed in; at the closest, each does.
 fn handles(p: &'static Palette, m: &Map, v: &View, get: Get, on: fn(&mut State, MapEvent)) -> Vec<El> {
     let at: Vec<_> = v.points.iter().map(|&w| world(w)).collect();
-    let handle = |handle: Handle, from: World, dot: El| {
-        let [x, y] = m.base.screen(from);
-        let target = el()
-            .key(format!("{}-{}", if handle.1 { "middle" } else { "point" }, handle.0))
-            .absolute(x - TOUCH / 2.0, y - TOUCH / 2.0)
-            .size(TOUCH, TOUCH)
-            .center()
-            .screen_box(true)
-            .touch_drags_at_once()
-            .on_drag(move |s: &mut State, d, tx| {
-                if let Some(event) = get(s).drag_handle(handle, from, d, tx) {
-                    on(s, event);
-                }
-            })
-            .child(dot);
-        if m.held == Some(handle) { target.live_offset(&m.live.dragged) } else { target }
-    };
     let n = at.len();
     let segments = if !v.midpoints {
         0
@@ -552,11 +546,33 @@ fn handles(p: &'static Palette, m: &Map, v: &View, get: Get, on: fn(&mut State, 
     let middles = (0..segments).filter_map(|i| {
         let (a, b) = (at[i], at[(i + 1) % n]);
         let (middle, [p0, p1]) = (lerp(a, b, 0.5), [a, b].map(|w| m.base.screen(w)));
-        let dot = el().size(12.0, 12.0).radius(6.0).fill(p.map.midpoint).border(2.0, p.map.light).border_dash(3.0, 3.0);
-        ((p0[0] - p1[0]).hypot(p0[1] - p1[1]) >= 64.0 && m.base.near(m.base.screen(middle)))
-            .then(|| handle((i, true), middle, dot).a11y_hidden())
+        ((p0[0] - p1[0]).hypot(p0[1] - p1[1]) >= 64.0 && m.base.near(m.base.screen(middle))).then_some(((i, true), middle))
     });
-    let points = at.iter().zip(&v.classes).enumerate().filter(|(_, (w, _))| m.base.near(m.base.screen(**w))).map(|(i, (&w, class))| {
+    let (all, mut taken) = (m.base.zoom >= MAX_ZOOM - 0.5, HashSet::new());
+    let points = at.iter().enumerate().map(|(i, &w)| ((i, false), w)).filter(|&(handle, w)| {
+        m.base.near(m.base.screen(w)) && (all || v.classes[handle.0] != "waypoint" || taken.insert(m.base.cell(w, APART)))
+    });
+    let shown: Rc<[_]> = middles.chain(points).collect();
+    let el_of = |&(handle, from): &(Handle, World)| {
+        let ([x, y], (i, middle), near) = (m.base.screen(from), handle, shown.clone());
+        let target = el()
+            .key(format!("{}-{i}", if middle { "middle" } else { "point" }))
+            .absolute(x - TOUCH / 2.0, y - TOUCH / 2.0)
+            .size(TOUCH, TOUCH)
+            .center()
+            .screen_box(true)
+            .touch_drags_at_once()
+            .on_drag(move |s: &mut State, d, tx| {
+                if let Some(event) = get(s).drag_handle(from, &near, d, tx) {
+                    on(s, event);
+                }
+            });
+        let target = if m.held.is_some_and(|(held, _)| held == handle) { target.live_offset(&m.live.dragged) } else { target };
+        if middle {
+            let dot = el().size(12.0, 12.0).radius(6.0).fill(p.map.midpoint).border(2.0, p.map.light).border_dash(3.0, 3.0);
+            return target.child(dot).a11y_hidden();
+        }
+        let class = &v.classes[i];
         let is = |name| class.split(' ').any(|c| c == name);
         let (fill, border, color) = match () {
             _ if is("start") => (p.map.dark, 3.0, p.map.light),
@@ -567,13 +583,9 @@ fn handles(p: &'static Palette, m: &Map, v: &View, get: Get, on: fn(&mut State, 
         let size = if is("selected") { 28.0 } else { 18.0 };
         let dot = el().size(size, size).radius(size / 2.0).fill(fill).border(border, color);
         let dot = if is("selected") { dot.outline(4.0, 0.0, p.accent) } else { dot };
-        handle((i, false), w, dot)
-            .role("button")
-            .label(t!("waypoint-n", n: i + 1))
-            .checked(is("selected"))
-            .paint_order((class != "waypoint").into())
-    });
-    middles.chain(points).collect()
+        target.child(dot).role("button").label(t!("waypoint-n", n: i + 1)).checked(is("selected")).paint_order((class != "waypoint").into())
+    };
+    shown.iter().map(el_of).collect()
 }
 
 fn find_me(s: &mut State, get: Get, done: fn(&mut Map, Option<Waypoint>)) {

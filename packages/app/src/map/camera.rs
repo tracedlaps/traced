@@ -62,6 +62,11 @@ impl Camera {
         [0, 1].map(|i| ((w[i] - self.center[i]) * self.scale()) as f32 + self.free()[i] / 2.0)
     }
 
+    /// Which square of a grid `side` points wide `w` is in; the grid stays put as the map pans.
+    pub fn cell(&self, w: World, side: f64) -> [i64; 2] {
+        w.map(|v| (v * self.scale() / side) as i64)
+    }
+
     pub fn world(&self, p: [f32; 2]) -> World {
         [0, 1].map(|i| self.center[i] + f64::from(p[i] - self.free()[i] / 2.0) / self.scale())
     }

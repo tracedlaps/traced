@@ -1,6 +1,6 @@
 //! The map on the screens that show one, mostly the editor's.
 //! `cargo test -p app map::tests::<name> -- --ignored --nocapture` runs what's for the eye: `snaps` renders it to
-//! `target/snaps/map-*.png`, `real_services` with real tiles, `frame_times` prints them (`--profile app-release`).
+//! `target/snaps/map-*.png`, `real_services` with real tiles.
 
 use std::{
     sync::atomic::{AtomicBool, Ordering},
@@ -414,6 +414,43 @@ fn a_second_finger_cancels_a_markers_drag() {
 }
 
 #[test]
+fn thousands_of_points_share_handles_until_zoomed_in() {
+    // Under a metre apart: less than `APART` at any zoom.
+    let all = test::winding(8000, 11).waypoint_list().to_vec();
+    let mut rt = editing(Draft { sectors: [1702].into(), ..Draft::imported(String::new(), all.clone()) }, |_| {});
+    rt.update(|s, _| s.editor.selected = Some(3333));
+    frames(&mut rt, 1);
+    let shown = |rt: &Runtime<State>| -> Vec<usize> {
+        rt.elements().iter().filter_map(|e| e.key.as_ref()?.strip_prefix("point-")?.parse().ok()).collect()
+    };
+    let few = shown(&rt);
+    assert!(few.len() < 400, "{}", few.len());
+    assert!([0, 1702, 3333].iter().all(|i| few.contains(i)), "start, gate and selected");
+    let near = |[a, b]: [f32; 2], [c, d]: [f32; 2]| (a - c).hypot(b - d) < 1.5 * APART as f32;
+    assert!((0..8000).all(|i| few.iter().any(|&j| near(at(&rt, i), at(&rt, j)))), "a gap");
+
+    // Up close each has its own, and it's the one a finger on it gets.
+    let k = (2500..).find(|i| !few.contains(i)).unwrap();
+    let to = world(all[k]);
+    rt.update(|s, _| {
+        let m = &mut s.editor.map;
+        (m.cam.center, m.cam.zoom) = (to, MAX_ZOOM);
+        m.place();
+    });
+    frames(&mut rt, 1);
+    let (each, [w, h]) = (shown(&rt), map(&mut rt).cam.size);
+    let on_screen = |&i: &usize| (0.0..w).contains(&at(&rt, i)[0]) && (0.0..h).contains(&at(&rt, i)[1]);
+    assert!((0..8000).filter(on_screen).all(|i| each.contains(&i)));
+    let from = at(&rt, k);
+    tap(&mut rt, from);
+    assert_eq!(rt.state.editor.selected, Some(k));
+    finger(&mut rt, from, [from[0] + 60.0, from[1] - 40.0], 5, true);
+    assert!(close(at(&rt, k), [from[0] + 60.0, from[1] - 40.0]));
+    let saved = rt.state.editor.draft.builder(false);
+    assert!(saved.waypoint_list().len() == 8000 && (0..8000).all(|i| i == k || saved.waypoint_list()[i] == all[i]));
+}
+
+#[test]
 fn midpoints_only_where_there_is_room() {
     let mut rt = two_points();
     let middles = |rt: &Runtime<State>| rt.elements().iter().filter(|e| e.key.as_ref().is_some_and(|k| k.starts_with("middle"))).count();
@@ -595,95 +632,4 @@ fn real_services() {
     println!("{:?}", map(&mut rt).note);
     snap("real-satellite", TALL, 0.0, |m| m.tiles.fetch = tiles::http);
     snap("real-streets", TALL, 0.0, |m| (m.layer, m.tiles.fetch) = (Layer::Streets, tiles::http));
-}
-
-#[test]
-#[ignore = "prints times"]
-fn frame_times() {
-    for waypoints in [40, 300] {
-        println!("{waypoints} waypoints, a 20-minute path at 10 Hz:");
-        time_frames(waypoints);
-    }
-}
-
-fn time_frames(n: usize) {
-    let mut stepper = App::new(crate::spec()).headless_stepper(HeadlessStepperConfig::default().size(412.0, 915.0).scale(2.625)).unwrap();
-    let a = preset().waypoints;
-    let along = |i: usize, n: usize| {
-        let at = i as f64 / n as f64 * a.len() as f64;
-        waypoint(lerp(world(a[at as usize % a.len()]), world(a[(at as usize + 1) % a.len()]), at.fract()))
-    };
-    let s = stepper.state_mut();
-    s.show(Route::Import);
-    editor::edit(s, Draft::imported("Long".into(), (0..n).map(|i| along(i, n)).collect()));
-    s.editor.map.trace((0..12_000).map(|i| along(i * 10 % 12_000, 12_000)));
-    for _ in 0..200 {
-        stepper.step_frame().unwrap();
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    let mut time = |what: &str, each: &mut dyn FnMut(&mut Runtime<State>, usize)| {
-        let rebuilds = stepper.runtime().stats.rebuilds;
-        let mut frames: Vec<_> = (0..240)
-            .map(|i| {
-                let start = std::time::Instant::now();
-                each(stepper.runtime_mut(), i);
-                let input = start.elapsed().as_secs_f64() * 1e3;
-                input + stepper.step_frame().unwrap().total_cpu_ms()
-            })
-            .collect();
-        frames.sort_by(f64::total_cmp);
-        let rebuilds = stepper.runtime().stats.rebuilds - rebuilds;
-        println!(
-            "{what:8} median {:5.2} ms, 99% {:5.2}, worst {:5.2}, {rebuilds} rebuilds in 240 frames",
-            frames[120], frames[237], frames[239]
-        );
-    };
-    time("still", &mut |_, _| {});
-    // Fast: 1200 points a second, back and forth.
-    time("pan", &mut |rt, i| {
-        let x = 20.0 + 360.0 * ((i as f32 / 18.0) % 2.0 - 1.0).abs();
-        rt.touch(1, if i == 0 { TouchPhase::Started } else { TouchPhase::Moved }, x, 250.0 + x / 3.0, rt.clock());
-    });
-    time("fling", &mut |rt, i| {
-        if i == 0 {
-            rt.touch(1, TouchPhase::Ended, 200.0, 300.0, rt.clock());
-        }
-        map(rt).fling = [900.0 * (i as f32 / 40.0).sin(), 500.0];
-    });
-    time("zoom", &mut |rt, i| {
-        if i == 0 {
-            map(rt).fit(None);
-        }
-        map(rt).cam.zoom_at(if i / 60 % 2 == 0 { 1.02 } else { 1.0 / 1.02 }, [200.0, 235.0]);
-    });
-    time("drag", &mut |rt, i| {
-        if i == 0 {
-            map(rt).fit(None);
-        }
-        let [x, y] = at(rt, 5);
-        let phase = match i {
-            0 => TouchPhase::Started,
-            239 => TouchPhase::Cancelled,
-            _ => TouchPhase::Moved,
-        };
-        rt.touch(2, phase, x + (i as f32 / 9.0).sin() * 80.0, y, rt.clock());
-    });
-    let mut follow = |what: &str, go: fn(&mut Map, usize)| {
-        time(what, &mut |rt, i| {
-            let m = map(rt);
-            if i == 0 {
-                m.trace((0..12_000).map(|i| along(i, 12_000)));
-                (m.panned, m.cam.zoom) = (false, CLOSE);
-            }
-            if i % 6 == 0 {
-                go(m, i)
-            }
-        });
-    };
-    follow("follow", |m, i| {
-        let path: Vec<_> = m.drive.borrow().path.iter().copied().map(waypoint).collect();
-        m.follow(Some(path[i * 10]));
-        m.draw(path);
-    });
-    follow("replay", |m, i| m.replay(6000 + i / 6));
 }
