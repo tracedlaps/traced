@@ -38,6 +38,9 @@ Without `search`, "Finding your location…" and "not found" show in the box's p
   half a zoom level it's laid out again (`place`).
 - "My location" and searches go through `ask`: a reply counts only for the map that asked, and only if it's its latest request.
 - Without a search box the buttons' height is `Camera::covered`: following and fitting use the part above them.
+- The location a new track opens on (`Map::opened`) is dropped once the map was touched; "My location" always moves it.
+- `Map::reach` is how far the search box, its note and list come down, and the buttons up. Where they'd meet, the buttons are laid out
+  but not shown. A list longer than the map scrolls.
 - `poll` keeps the shown map in a thread-local that `map()` sets on each build, so a screen that was left stops asking for frames.
 - Lines are in world coordinates, worked out once per `Arc<Track>`. `stroke` drops what's out of view or within half a point of straight:
   a 12 000-point path went from about 12 900 drawn pieces to 1 850, everything on the map included.

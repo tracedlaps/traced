@@ -48,9 +48,17 @@ fn preset() -> Draft {
     Draft::from_spec(&PRESETS[0].track)
 }
 
+const TALL: (f32, f32) = (412.0, 915.0);
+const SMALL: (f32, f32) = (360.0, 640.0);
+const WIDE: (f32, f32) = (915.0, 412.0);
+
 /// `draft` in the editor, its map `set` up before it's shown.
 fn editing(draft: Draft, set: fn(&mut Map)) -> Runtime<State> {
-    let mut rt = test::app();
+    editing_at(TALL, draft, set)
+}
+
+fn editing_at(size: (f32, f32), draft: Draft, set: fn(&mut Map)) -> Runtime<State> {
+    let mut rt = test::app_at(size, true);
     rt.check_live_only(false);
     rt.state.show(Route::Import);
     editor::edit(&mut rt.state, draft);
@@ -109,6 +117,10 @@ fn at(rt: &Runtime<State>, i: usize) -> [f32; 2] {
     rt.state.editor.map.cam.screen(world(points(rt)[i]))
 }
 
+fn box_at(rt: &Runtime<State>) -> [f32; 4] {
+    rt.elements().into_iter().find(|e| e.label.as_deref() == Some("Search for a place")).unwrap().rect
+}
+
 fn close(a: [f32; 2], b: [f32; 2]) -> bool {
     (a[0] - b[0]).hypot(a[1] - b[1]) < 0.6
 }
@@ -124,6 +136,12 @@ fn lap(n: usize) -> impl Iterator<Item = Waypoint> {
 fn found() -> Vec<Place> {
     let names = ["Mondercange, Esch-sur-Alzette, Luxembourg", "Foetz, Mondercange, Luxembourg"];
     names.into_iter().zip(lap(2)).map(|(n, at)| Place { name: n.into(), at }).collect()
+}
+
+/// As long as they come, and as many.
+fn long() -> Vec<Place> {
+    let name = |i| format!("Nürburgring Sprint course, B {i}, Nürburg, Adenau, Landkreis Ahrweiler, Rhineland-Palatinate, 53520, Germany");
+    lap(5).enumerate().map(|(i, at)| Place { name: name(i), at }).collect()
 }
 
 fn offline(_: Layer, _: &str, _: rune::image::ConditionalRequest) -> Result<rune::image::FetchResponse, rune::ImageError> {
@@ -154,7 +172,7 @@ fn a_new_track_opens_on_the_location() {
 
 #[test]
 fn a_bare_map_still_finds_the_location_and_says_so() {
-    let mut rt = replay((412.0, 915.0), Language::English);
+    let mut rt = replay(TALL, Language::English);
     let lost = "Couldn't find your location.";
     rt.state.recorder.run.as_mut().unwrap().fix = None;
     frames(&mut rt, 10);
@@ -170,7 +188,7 @@ fn a_bare_map_still_finds_the_location_and_says_so() {
 
 #[test]
 fn a_short_maps_buttons_leave_the_dot_in_view() {
-    let mut rt = replay((360.0, 640.0), Language::Portuguese);
+    let mut rt = replay(SMALL, Language::Portuguese);
     let clear = |rt: &Runtime<State>| {
         let shown = rt.elements();
         let rect = |name: &str| shown.iter().find(|e| [&e.key, &e.label].into_iter().flatten().any(|n| n == name)).unwrap().rect;
@@ -181,6 +199,57 @@ fn a_short_maps_buttons_leave_the_dot_in_view() {
     rt.click_by_role("button", "Ajustar à pista");
     frames(&mut rt, 2);
     assert!(clear(&rt), "fitted");
+}
+
+#[test]
+fn a_location_nobody_asked_for_leaves_a_map_in_use_alone() {
+    let mut rt = blank();
+    tap(&mut rt, [200.0, 250.0]);
+    let was = map(&mut rt).cam;
+    for (done, moves) in [(Map::opened as fn(&mut Map, _), false), (Map::located, true)] {
+        rt.update(|s, _| ask(s, |s| &mut s.editor.map, async { lap(1).next() }, done));
+        std::thread::sleep(Duration::from_millis(50));
+        frames(&mut rt, 3);
+        assert_eq!(map(&mut rt).cam != was, moves);
+    }
+    // As opening does.
+    let mut rt = editing(Draft::default(), |m| m.touched = true);
+    until(&mut rt, |m| m.note != Some(Note::Finding));
+    assert_eq!(map(&mut rt).note, None);
+}
+
+#[test]
+fn a_long_list_of_places_is_reached_to_its_end() {
+    for size in [TALL, WIDE] {
+        let mut rt = editing_at(size, preset(), |m| m.places = long());
+        frames(&mut rt, 3);
+        assert_eq!(box_at(&rt)[3], box_at(&app())[3], "the list gives way, not the box");
+        let last = |rt: &Runtime<State>| rt.elements().into_iter().find(|e| e.key.as_deref() == Some("place-4")).unwrap().rect;
+        let ([x, y, ..], cam) = (last(&rt), map(&mut rt).cam);
+        finger(&mut rt, [x + 100.0, 100.0], [x + 100.0, 100.0 - y], 8, true);
+        frames(&mut rt, 120);
+        assert_eq!(map(&mut rt).cam, cam, "it's the list that moves");
+        let [x, y, _, h] = last(&rt);
+        assert!(y + h <= cam.size[1], "{size:?}: {y}+{h} in {:?}", cam.size);
+        // Where the buttons are otherwise.
+        tap(&mut rt, [x + 30.0, y + h - 20.0]);
+        assert_eq!(map(&mut rt).cam.center, world(long()[4].at), "{size:?}");
+        frames(&mut rt, 2);
+        rt.click_by_role("button", "Streets");
+        assert!(map(&mut rt).layer == Layer::Streets, "they're back");
+    }
+}
+
+#[test]
+fn a_low_map_keeps_its_search_box_free() {
+    let mut rt = editing_at(WIDE, preset(), |_| {});
+    rt.update(|s, _| s.editor.name.focused = true);
+    rt.set_keyboard_inset(260.0);
+    frames(&mut rt, 5);
+    let [x, y, _, h] = box_at(&rt);
+    assert_eq!(h, box_at(&app())[3]);
+    tap(&mut rt, [x + 30.0, y + h / 2.0]);
+    assert!(map(&mut rt).query.focused && map(&mut rt).layer == Layer::Satellite);
 }
 
 /// `reply` comes once the editor that asked was left, for another track or altogether.
@@ -464,37 +533,47 @@ fn a_found_place_is_flown_to() {
     }
 }
 
-/// Renders the first preset in the editor, its map `set`, once its tiles are in: dark and tall, or small and light.
-fn snap(name: &str, small: bool, set: fn(&mut Map)) {
-    let ((w, h), language) = if small { ((360.0, 640.0), Language::Portuguese) } else { ((412.0, 915.0), Language::English) };
-    let config = HeadlessStepperConfig::default().size(w, h).dark(!small).scale(2.0);
+/// Renders the first preset in the editor, its map `set`, once its tiles are in: dark, or small and light;
+/// over a `keyboard`, typing its name.
+fn snap(name: &str, size: (f32, f32), keyboard: f32, set: fn(&mut Map)) {
+    let small = size == SMALL;
+    let config = HeadlessStepperConfig::default().size(size.0, size.1).dark(!small).scale(2.0);
     let mut stepper = App::new(crate::spec()).headless_stepper(config).unwrap();
     let s = stepper.state_mut();
     s.show(Route::Import);
-    s.language = language;
+    s.language = if small { Language::Portuguese } else { Language::English };
     editor::edit(s, preset());
+    s.editor.name.focused = keyboard > 0.0;
     set(&mut s.editor.map);
     for i in 0.. {
         stepper.step_frame().unwrap();
+        if i == 5 {
+            stepper.runtime_mut().set_keyboard_inset(keyboard);
+        }
         if i > 60 && map(stepper.runtime_mut()).tiles.held.values().all(|(image, _)| image.is_ready()) {
             break;
         }
         std::thread::sleep(Duration::from_millis(5));
     }
     let frame = stepper.step_and_read_rgba().unwrap().0;
-    let (dir, size) = (concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/snaps"), if small { "small" } else { "tall" });
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/snaps");
     std::fs::create_dir_all(dir).unwrap();
-    std::fs::write(format!("{dir}/map-{name}-{size}.png"), encode_png_rgba8(frame.width, frame.height, &frame.bytes).unwrap()).unwrap();
+    std::fs::write(
+        format!("{dir}/map-{name}-{}x{}.png", size.0, size.1),
+        encode_png_rgba8(frame.width, frame.height, &frame.bytes).unwrap(),
+    )
+    .unwrap();
 }
 
 /// What the screens' own scenes don't show.
 #[test]
 #[ignore = "renders them to look at"]
 fn snaps() {
-    for small in [false, true] {
-        snap("streets", small, |m| m.layer = Layer::Streets);
-        snap("search", small, |m| m.found(Ok(found())));
-        snap("offline", small, |m| {
+    for size in [TALL, SMALL, WIDE] {
+        snap("streets", size, 0.0, |m| m.layer = Layer::Streets);
+        snap("search", size, 0.0, |m| m.places = long());
+        snap("keyboard", size, if size == WIDE { 260.0 } else { 270.0 }, |_| {});
+        snap("offline", size, 0.0, |m| {
             m.tiles.fetch = offline;
             m.found(Err("no network".into()));
         });
@@ -514,8 +593,8 @@ fn real_services() {
     bg::run(street_at(at), |s, name| s.editor.map.note = name.map(Note::Failed));
     until(&mut rt, |m| m.note.is_some());
     println!("{:?}", map(&mut rt).note);
-    snap("real-satellite", false, |m| m.tiles.fetch = tiles::http);
-    snap("real-streets", false, |m| (m.layer, m.tiles.fetch) = (Layer::Streets, tiles::http));
+    snap("real-satellite", TALL, 0.0, |m| m.tiles.fetch = tiles::http);
+    snap("real-streets", TALL, 0.0, |m| (m.layer, m.tiles.fetch) = (Layer::Streets, tiles::http));
 }
 
 #[test]
