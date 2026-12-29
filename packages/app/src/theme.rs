@@ -75,7 +75,7 @@ const MAP: MapColors = MapColors {
     light: WHITE,
     dark: INK,
     midpoint: fade(WHITE, 0.53),
-    halo: fade(BLACK, 0.4),
+    halo: fade(BLACK, 0.2),
     attribution_bg: fade(WHITE, 0.8),
     attribution_fg: rgb(0x333333),
 };
@@ -202,12 +202,22 @@ pub fn button() -> TextStyle {
     let style = text_style(17.6, 600.0);
     style.lh(style.size * 1.2)
 }
+/// One of a row of options.
+pub fn choice() -> TextStyle {
+    let style = text_style(16.0, 600.0);
+    style.lh(style.size * 1.2)
+}
 pub fn tab() -> TextStyle {
     text_style(12.0, 400.0)
 }
-/// The speedometer.
+/// A tab's name. Five of them share the width, so it stops growing with the system's text at 1.3.
+pub fn tab_label() -> TextStyle {
+    let size = tab().size.min(15.6);
+    TextStyle::new(size, 400.0).lh(size * 1.4)
+}
+/// The speedometer. It's large already: at the system's text size, three digits wouldn't fit beside the g-dial.
 pub fn speed() -> TextStyle {
-    number(96.0)
+    tabular(TextStyle::new(96.0, 700.0).lh(110.0))
 }
 /// The lap clock.
 pub fn clock() -> TextStyle {

@@ -1,9 +1,11 @@
 //! The shared controls, styled as `main.css`. Each takes the palette; handlers are chained on:
 //! `button(p, Kind::Primary, t!("start")).on_press(|s: &mut State| ..)`, or `.press_if(enabled, ..)`.
 
+mod dial;
 mod gallery;
 pub mod icons;
 
+pub use dial::g_dial;
 pub use gallery::gallery;
 use rune::{
     Align, Color, El, IntoPressHandler, LineCap, Path, ScrollSpec, Shape, TextEdit, TextStyle, canvas, canvas_with, col, el, hairline, row,
@@ -68,7 +70,14 @@ pub enum Kind {
 }
 
 pub fn button(p: &Palette, kind: Kind, label: impl Into<String>) -> El {
-    let label = label.into();
+    match kind {
+        Kind::Link => face(p, kind, label.into(), theme::body(), SMALL_GAP),
+        _ => face(p, kind, label.into(), theme::button(), GAP),
+    }
+}
+
+/// A button in another size than its kind's; its label wraps when it doesn't fit.
+pub fn face(p: &Palette, kind: Kind, label: String, style: TextStyle, padding: f32) -> El {
     let (fill, border, ink) = match kind {
         Kind::Primary => (p.accent, p.accent, p.on_accent),
         Kind::Secondary => (CLEAR, p.accent, p.accent),
@@ -76,11 +85,7 @@ pub fn button(p: &Palette, kind: Kind, label: impl Into<String>) -> El {
         Kind::Link => (CLEAR, CLEAR, p.muted),
     };
     // Rune draws a border inside the box, CSS outside the padding: add it back where `main.css` has both.
-    let (style, padding) = match kind {
-        Kind::Link => (theme::body(), SMALL_GAP),
-        Kind::Secondary => (theme::button(), GAP + BORDER),
-        _ => (theme::button(), GAP),
-    };
+    let padding = if kind == Kind::Secondary { padding + BORDER } else { padding };
     el().center()
         .min_h(TOUCH)
         .padding(padding)
@@ -91,7 +96,7 @@ pub fn button(p: &Palette, kind: Kind, label: impl Into<String>) -> El {
         .label(label.clone())
         .press_scale(0.97)
         .focus_ring(BORDER, BORDER, p.fg)
-        .child(words(label, style, ink).align(Align::Center))
+        .child(words(label, style, ink).align(Align::Center).shrink())
 }
 
 /// Pressable only while `enabled`, faded and announced as disabled otherwise.
@@ -120,9 +125,9 @@ impl OwnSwipes for El {
     }
 }
 
-/// Side by side, sharing the width equally; labels wrap rather than push each other out.
+/// Side by side, sharing the width equally; those that don't fit, enlarged, go below.
 pub fn equal_row(items: impl IntoIterator<Item = El>) -> El {
-    row().gap(SMALL_GAP).children(items.into_iter().map(|item| item.grow(1.0).min_w(0.0)))
+    row().flex_wrap().gap(SMALL_GAP).children(items.into_iter().map(|item| item.grow(1.0)))
 }
 
 /// A divider.
@@ -210,7 +215,7 @@ pub fn choices<T: Copy + PartialEq + 'static>(
 ) -> El {
     equal_row(options.into_iter().map(|(value, label)| {
         let (on, kind) = (on.clone(), if value == chosen { Kind::Primary } else { Kind::Secondary });
-        button(p, kind, label).checked(value == chosen).on_press(move |s: &mut State| on(s, value))
+        face(p, kind, label, theme::choice(), 10.0).checked(value == chosen).on_press(move |s: &mut State| on(s, value))
     }))
 }
 
@@ -316,7 +321,10 @@ mod tests {
     use rune::{Cx, Env, Ime, Runtime};
 
     use super::*;
-    use crate::{prefs::Theme, storage::Storage};
+    use crate::{
+        prefs::{Choice, Language, Theme},
+        storage::Storage,
+    };
 
     fn view(s: &State, _: &mut Cx<State>) -> El {
         let p = &theme::DARK;
@@ -326,6 +334,32 @@ mod tests {
             .child(choices(p, [(Theme::Light, "light".into())], s.theme, State::choose))
             .child(select(p, &["a".into(), "b".into()], 0, true, |s, pick| s.onboarded = pick == Some(1)))
             .child(input(p, s.gallery.as_ref().unwrap(), "name", |s| s.gallery.as_mut().unwrap()))
+    }
+
+    #[test]
+    fn labels_fit_their_buttons_when_enlarged() {
+        fn options<T: Choice>(s: &State) -> El {
+            choices(&theme::DARK, T::OPTIONS.iter().map(|&(o, _)| (o, o.label())), T::of(s), State::choose)
+        }
+        fn view(s: &State, cx: &mut Cx<State>) -> El {
+            theme::set_text_scale(cx.system_text_scale());
+            crate::i18n::apply(Language::Portuguese, &[""]);
+            let buttons = ["Editar pista", "Partilhar"].map(|label| button(&theme::DARK, Kind::Secondary, label));
+            page().child(options::<Language>(s)).child(options::<Theme>(s)).child(equal_row(buttons))
+        }
+        for text_scale in [1.0, 1.3, 1.6, 2.0] {
+            let mut rt = Runtime::new(State::new(Storage::memory()), view, (360.0, 640.0), Env::new(true, 1.0));
+            rt.set_system_text_scale(text_scale);
+            rt.frame(0.0);
+            let shown = rt.elements();
+            let of = |role| shown.iter().filter(move |e| e.role == role).map(|e| e.rect);
+            let buttons: Vec<_> = of("button").collect();
+            assert_eq!(buttons.len(), 8);
+            for (b, label) in buttons.iter().zip(of("text")) {
+                assert!(label[0] >= b[0] + 10.0 && label[0] + label[2] <= b[0] + b[2] - 10.0, "at {text_scale}: {label:?} in {b:?}");
+            }
+            assert_eq!(buttons[0][1] == buttons[2][1], text_scale == 1.0, "one row at the normal size");
+        }
     }
 
     #[test]

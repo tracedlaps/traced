@@ -11,7 +11,6 @@ longer fields: see below.
   handles inside a swipeable screen.
 - The update check never ran against the real GitHub and changelog; only its parsing is tested, on a made-up reply.
 - The swipe's feel and the glide's smoothness were measured from element positions, not watched.
-- `screens/live.rs` is a stub: speed, track, lap clock, status, Stop.
 
 ## Recording (`recorder.rs`)
 
@@ -59,7 +58,8 @@ pub struct Handles {    // bind them; they move without a rebuild
 
 - `run.speed`, `run.g`, `session.delta` and the anchors are only as fresh as the last rebuild: show them through `Handles`.
   From `Run`, take what decides the layout: `session.status`, `laps`, last lap and sector, `best`, the sign of `delta`,
-  `g.map(|g| g.aligned)`, `ended`, `fix.is_some()`. Without a track, a replay or capture rebuilds with each fix, to move the map.
+  `g.map(|g| g.aligned)`, `ended`, `fix.is_some()`. No fix rebuilds the view by itself: a
+  capture's comes when its `trace` has a second point, so Stop can be enabled. Its map and distance move through `Map` and `Handles`.
 - `refused` clears on entering any screen. A refused start leaves the screen where it is.
 - A capture lasts as long as its route: leaving it drops it, also while it's still starting.
 - `stop` takes every `Route::Live` out of the way back. A recording is saved on `bg`; `recordings` is read again when it's in.
@@ -70,8 +70,12 @@ pub struct Handles {    // bind them; they move without a rebuild
   `recorder.rs` (a private field): build with `Run::still`, then set fields, as `live::timed` does. `poll` fills the handles.
 - The welcome's g-dial: `Dial::default()` kept in its `Ui`, then `dial.show(GForceSnapshot { .. })`.
 - For the Android agent: `DeviceGps`, `DeviceImu` and `Background` must be `Send + Sync`. They're made once per process, on the UI
-  thread. `request_*` and `location_enabled` are called on a blocking thread; `permission`, `check`, `set_recording` and
-  `open_app_settings` on the UI thread, so they must return at once.
+  thread. `request_*` and `location_enabled` are called on a blocking thread; `permission`, `check` and `open_app_settings` on the UI
+  thread, so they must return at once. `set_recording` is called from either: on from `bg`, off from wherever the run ends (`live.md`).
+- **Open, in Kotlin**: leaving the capture's screen while it's starting switches the service on and off within a frame. As far as
+  I know Android, not looked up nor tried: `stopService` before the service has called `startForeground` crashes the app, and `setRecording`'s `addFlags`,
+  posted from `bg`, may run after its `clearFlags`, keeping the screen on. `RecordingService` should stop itself once in the foreground if
+  it's no longer wanted, and the flag be set from the latest value.
 
 ## Tracks (`track_view.rs`)
 
@@ -95,6 +99,8 @@ Lines are cached per `Arc<Track>`, so keep the `Arc`s of `saved_tracks` rather t
 - Back is `State::back`. To leave a screen use it, or `replace`; `push` adds to the way back.
 - Everything inside the shell changes at once, as in the old app (`instant_changes`): put `.animated_changes()` on what should
   move by itself. `Live` values glide regardless.
+- The screen is keyed, so the bar appearing above it doesn't reset its focus or scroll.
+- Tab labels stop growing at a text size of 1.3 (`theme::tab_label`): five Portuguese ones don't fit 360 points beyond it.
 - The tab bar gives way to the keyboard. The shell pads the insets: screens don't.
 - Updates are checked on launch and when the language shown changes; `State::check_updates` checks again.
   `releases == None` is checking.
@@ -132,16 +138,16 @@ The launcher icon (`assets/icon.svg`, Android's icon layers) has its own copies.
 | A11 | partial | language, text size and insets followed live, tested; the picker is 08's |
 | A12 | done | `lap_time` and `delta` added to `units.rs` |
 | A13 | partial | as the scaffold left it; the store now opens once per process |
-| R1 | partial | permission, refusals and `refusal()` tested on a fake phone; the panel is 05's |
+| R1 | partial | permission, refusals and `refusal()` tested on a fake phone; the panel in `live.md`; no real dialog tried |
 | R2 | partial | timed and speed-only drives saved, tested; samples journalled but not checked |
 | R3 | partial | asked for at start and stop; the service is Android's |
-| R4 | partial | `busy()`; Start is 05's |
+| R4 | done | Start is disabled while anything runs, tested |
 | R5 | done | tested to the store; the finishing text is 07's |
 | R6 | partial | wired, not tested |
-| R7 | partial | tested to its end at 40x, and trimmed; 1/2/5/10x and the speed buttons are 05's |
+| R7 | done | tested to its end, trimmed, sped up by touch, and without a track; the button that starts it is 07's |
 | R8 | partial | tested on a fake phone, and `killed` not even there; `check()` is Android's |
 | R9 | partial | status text ported; the fallback is Android's |
 | R10 | partial | the default off Android, `use_mock` on it; the switches are 08's |
 | T1 | partial | one line in `theme.rs`; the map and Android's launch window must read it |
 | T2 | done | thumbnails added |
-| T3 | partial | every core state has a scene |
+| T3 | partial | every core and live state has a scene |

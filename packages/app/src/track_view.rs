@@ -163,11 +163,11 @@ pub fn live_track(p: &'static Palette, cx: &mut Cx<State>, recorder: &Recorder, 
                 let fit = Fit { scale, origin: [-x as f32 * scale, -y as f32 * scale] };
                 // The track moves under a still dot in the middle, the way opposite the position's.
                 let at = recorder.live.dot.fit(-scale, fit.origin.map(|o| -o), start).smooth_with(glide);
-                let whole = canvas(d.draw(p, &FOLLOW, fit, current, None)).size(w as f32 * scale, h as f32 * scale);
+                let whole = canvas(d.draw(p, &FOLLOW, fit, current, None)).key("track").size(w as f32 * scale, h as f32 * scale);
                 let middle = el().size(0.0, 0.0).child(whole.absolute(0.0, 0.0).live_offset(at)).children(dot(width / 40.0));
                 let edge = canvas_with(|[w, h], _| {
                     let (centre, fade) = ([w / 2.0, h / 2.0], [(0.65, p.bg.alpha(0.0)), (1.0, p.bg)]);
-                    Shape::new().rect_gradient([0.0, 0.0, w, h], ShapeGradient::radial(centre, w.min(h) / 2.0, fade))
+                    Shape::new().rect_gradient([0.0, 0.0, w, h], ShapeGradient::radial(centre, centre, fade))
                 });
                 map.center().child(middle).child(edge.pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
             }
@@ -190,7 +190,7 @@ mod tests {
         let live = scenes::all().iter().find(|(name, _)| *name == "live").unwrap().1;
         live(&mut rt.state);
         rt.frame(0.0);
-        let track = |rt: &rune::Runtime<State>| rt.elements().into_iter().find(|e| e.role == "image").unwrap().rect;
+        let track = |rt: &rune::Runtime<State>| rt.elements().into_iter().find(|e| e.key.as_deref() == Some("track")).unwrap().rect;
         let (from, commits) = (track(&rt), rt.stats.commits);
         let run = rt.state.recorder.run.as_mut().unwrap();
         let at = run.track.as_ref().unwrap().point_at(230.0);
