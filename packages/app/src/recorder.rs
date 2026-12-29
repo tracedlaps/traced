@@ -885,8 +885,8 @@ mod tests {
     #[test]
     fn each_refusal_says_why() {
         for (gps, why) in [
-            (Some((Permission::Denied, true)), "permission denied"),
-            (Some((Permission::Blocked, true)), "permission denied"),
+            (Some((Permission::Denied, true)), "precise location"),
+            (Some((Permission::Blocked, true)), "precise location"),
             (Some((Permission::Granted, false)), "turned off"),
             (None, "No GPS"),
         ] {
@@ -902,6 +902,24 @@ mod tests {
             assert_eq!(rt.state.recorder.device.background.as_ref().unwrap().service.borrow().1, 0);
             rt.state.push(Route::Tracks);
             assert!(rt.state.recorder.refused.is_none());
+        }
+    }
+
+    #[test]
+    fn allowed_in_settings_the_refusal_goes_and_a_capture_starts() {
+        for (route, running) in [(Route::Speed, false), (Route::RecordTrack, true)] {
+            let mut rt = test::app();
+            rt.state.show(route);
+            phone(&mut rt, Some((Permission::Blocked, true)), Check::default());
+            rt.state.start_capture();
+            test::until(&mut rt, |s| s.recorder.refused.is_some());
+            rt.state.resume();
+            assert!(rt.state.recorder.refused.is_some(), "still blocked");
+            phone(&mut rt, Some((Permission::Granted, true)), Check::default());
+            rt.state.resume();
+            assert!(rt.state.recorder.refused.is_none());
+            assert_eq!(rt.state.recorder.starting, running);
+            test::until(&mut rt, |s| !s.recorder.starting && s.recorder.run.is_some() == running);
         }
     }
 

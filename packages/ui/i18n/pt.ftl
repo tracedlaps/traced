@@ -34,13 +34,13 @@ gps-fix = Sinal GPS · { $source } · { $satellites ->
     [one] 1 satélite
    *[other] { $satellites } satélites
 } · ±{ $accuracy }
-gps-permission-denied = Permissão de localização recusada. É necessária para gravar.
+gps-permission-denied = O Traced precisa da sua localização exata para gravar.
 gps-location-disabled = A localização está desligada. Ligue-a para gravar.
 gps-unavailable = O GPS não está disponível: { $detail }
 gps-no-device = Nenhum dispositivo GPS encontrado.
 permission-ask = A permissão de localização é pedida ao Iniciar
 permission-granted = Permissão de localização concedida
-permission-blocked = A permissão de localização está bloqueada. Permita-a nas Definições e inicie de novo.
+permission-blocked = Permita a localização exata nas Definições e inicie de novo.
 
 ## Background guide
 guide-title = Continuar a gravar com o ecrã desligado

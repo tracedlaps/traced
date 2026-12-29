@@ -120,7 +120,7 @@ pub mod test {
     use std::{cell::RefCell, sync::Arc, thread, time::Duration};
 
     use chrono::{TimeDelta, Utc};
-    use rune::{AppSpec, ColorScheme, Env, Runtime, Tx};
+    use rune::{AppSpec, ColorScheme, Env, Runtime, TouchPhase, Tx};
     use traced_core::{gps::GPSFix, recorder::RecordingSummary, track::Track};
     use uuid::Uuid;
 
@@ -196,5 +196,24 @@ pub mod test {
             thread::sleep(Duration::from_millis(10));
         }
         panic!("still waiting after 3 s");
+    }
+
+    /// Whether some text on screen holds `s`.
+    pub fn says(rt: &Runtime<State>, s: &str) -> bool {
+        rt.elements().iter().any(|e| e.text.as_ref().is_some_and(|t| t.contains(s)))
+    }
+
+    /// A finger from `from`, moved `by` over a few frames, then lifted.
+    pub fn drag(rt: &mut Runtime<State>, [x, y]: [f32; 2], [dx, dy]: [f32; 2]) {
+        for i in 0..=7 {
+            let k = i.min(6) as f32 / 6.0;
+            let phase = match i {
+                0 => TouchPhase::Started,
+                7 => TouchPhase::Ended,
+                _ => TouchPhase::Moved,
+            };
+            rt.touch(1, phase, x + dx * k, y + dy * k, rt.clock());
+            rt.frame(0.016);
+        }
     }
 }

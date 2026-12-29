@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use rune::{Curve, Cx, Drag, Easing, El, Live, Phase, Tween, Tx, col, el, row, text};
+use rune::{Align, Curve, Cx, Drag, Easing, El, Live, Phase, Tween, Tx, col, el, row, text};
 
 use super::*;
 use crate::{
@@ -96,7 +96,7 @@ fn bar(s: &State, p: &Palette, route: Route) -> Option<El> {
             s.releases.as_ref()?.as_ref().ok()?.first().filter(|_| !s.shell.seen_update && route != Route::Settings)?;
         (t!("update-available", version: version.clone()), p.accent, Route::Settings)
     };
-    let words = text(label.clone()).font(theme::h3()).color(p.on_accent).wrap();
+    let words = text(label.clone()).font(theme::h3()).color(p.on_accent).wrap().align(Align::Center).shrink();
     Some(el().center().padding(10.0).fill(fill).role("button").label(label).child(words).on_press(move |s: &mut State| {
         s.shell.seen_update |= to == Route::Settings;
         s.push(to);
@@ -301,6 +301,28 @@ mod tests {
         assert_eq!(rt.state.gallery.as_ref().unwrap().text, "Kart", "a tap still types");
         drag(&mut rt, 300.0, (300.0, 250.0), (-200.0, 0.0), true);
         test::until(&mut rt, |s| *s.route() == Route::Import);
+    }
+
+    #[test]
+    fn the_bar_wraps_when_enlarged() {
+        for (_, scene) in SCENES {
+            for language in ["en", "pt-PT"] {
+                for scale in [1.0, 1.3, 1.5, 2.0] {
+                    let mut rt = test::app_at((360.0, 640.0), true);
+                    scene(&mut rt.state);
+                    rt.set_languages([language]);
+                    rt.set_system_text_scale(scale);
+                    rt.frame(0.0);
+                    let all = rt.elements();
+                    let bar = all.iter().position(|e| e.role == "button").unwrap();
+                    let ([x, y, w, h], words) = (all[bar].rect, all.iter().find(|e| e.parent == Some(bar)).unwrap());
+                    let ([tx, ty, tw, th], [_, needed]) = (words.rect, words.text_size.unwrap());
+                    assert_eq!((x, y, w), (0.0, 0.0, 360.0));
+                    assert!(tx >= 9.5 && tx + tw <= 350.5 && ty >= 9.5 && ty + th <= h - 9.5, "{language} {scale}: {:?}", words.rect);
+                    assert!(needed <= th + 0.5 && !words.text_cut, "{needed} {th}");
+                }
+            }
+        }
     }
 
     #[test]

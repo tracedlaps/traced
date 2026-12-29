@@ -342,8 +342,7 @@ mod tests {
         assert_eq!(clock.speed(), 10.0);
         clock.set_speed(100.0);
         test::until(&mut rt, |s| s.recorder.run.as_ref().unwrap().ended);
-        let shows = |start: &str| rt.elements().iter().any(|e| e.text.as_ref().is_some_and(|t| t.starts_with(start)));
-        assert!(shows("Last lap 0:4") && shows("Best 0:4") && shows("Replay finished."));
+        assert!(["Last lap 0:4", "Best 0:4", "Replay finished."].iter().all(|s| test::says(&rt, s)));
         rt.click_by_role("button", "End replay");
         assert_eq!(*rt.state.route(), Route::SavedResults(id));
     }

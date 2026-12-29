@@ -50,7 +50,7 @@ pub const SCENES: &[Scene] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{screens::report::tests::says, test};
+    use crate::test::{self, says};
 
     #[test]
     fn says_why_theres_nothing_yet_then_reports_the_drive() {

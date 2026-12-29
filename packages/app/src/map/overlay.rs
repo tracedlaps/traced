@@ -6,7 +6,7 @@ use rune::{Color, LineCap, Path, Shape};
 use traced_core::track::{Track, Waypoint};
 
 use super::camera::{Camera, World, lerp, world};
-use crate::{layout::Layout, theme::Palette};
+use crate::{theme::Palette, track_view::Drawing};
 
 /// A track's lines in world coordinates, worked out once per track.
 pub struct Overlay {
@@ -20,24 +20,21 @@ pub struct Overlay {
 
 impl Overlay {
     pub fn new(track: &Arc<Track>) -> Self {
-        let layout = Layout::new(track);
+        let d = Drawing::of(track);
         // SVG y points down.
         let at = |x: f64, y: f64| world(track.projection.unproject(Waypoint::new(x, -y)));
-        let line = |d: &str| {
-            let points = Path::from_svg(d).subpaths.into_iter().flat_map(|s| s.points);
-            points.map(|[x, y]| at(x.into(), y.into())).collect::<Vec<_>>()
+        let line = |path: &Path| {
+            let points = path.subpaths.iter().flat_map(|s| s.points.iter().chain(s.points.first().filter(|_| s.closed)));
+            points.map(|&[x, y]| at(x.into(), y.into())).collect::<Vec<_>>()
         };
-        // The layout's paths come only as markup: the outline, the sectors, then the arrows.
-        let markup = layout.markup(None, None);
-        let mut lines = markup.split(" d=\"").skip(1).filter_map(|s| s.split('"').next()).map(line);
-        let mut outline = lines.next().unwrap_or_default();
-        if markup.contains(" Z\"") {
-            outline.extend(outline.first().copied());
+        let gates = d.layout.gates.iter().map(|&((x, y), (dx, dy), boundary)| ([at(x - dx, y - dy), at(x + dx, y + dy)], boundary));
+        Self {
+            track: track.clone(),
+            outline: line(&d.outline),
+            sectors: d.sectors.iter().map(line).collect(),
+            gates: gates.collect(),
+            arrows: d.arrows.iter().map(line).collect(),
         }
-        let sectors = lines.by_ref().take(track.sectors().count()).collect();
-        let arrows = lines.collect();
-        let gates = layout.gates.iter().map(|&((x, y), (dx, dy), boundary)| ([at(x - dx, y - dy), at(x + dx, y + dy)], boundary));
-        Self { track: track.clone(), outline, sectors, gates: gates.collect(), arrows }
     }
 
     pub fn shape(&self, p: &Palette, cam: &Camera) -> Shape {

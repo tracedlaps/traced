@@ -178,8 +178,8 @@ mod tests {
 
     use super::*;
     use crate::{
-        screens::report::tests::{drag, opened},
-        test,
+        screens::report::tests::opened,
+        test::{self, drag},
     };
 
     /// Two recordings without a track, along different roads.

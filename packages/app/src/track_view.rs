@@ -19,11 +19,11 @@ use crate::{
 };
 
 /// A track's lines, in its projected metres (see `layout::svg_point`).
-struct Drawing {
-    layout: Layout,
-    outline: Path,
-    sectors: Vec<Path>,
-    arrows: Vec<Path>,
+pub struct Drawing {
+    pub layout: Layout,
+    pub outline: Path,
+    pub sectors: Vec<Path>,
+    pub arrows: Vec<Path>,
 }
 
 /// Stroke widths, and the opacity of the sectors not highlighted. A width of 0 draws nothing.
@@ -62,7 +62,7 @@ impl Fit {
 
 impl Drawing {
     /// `track`'s, kept for as long as the track is.
-    fn of(track: &Arc<Track>) -> Rc<Self> {
+    pub fn of(track: &Arc<Track>) -> Rc<Self> {
         thread_local!(static CACHE: RefCell<Vec<(Weak<Track>, Rc<Drawing>)>> = const { RefCell::new(Vec::new()) });
         CACHE.with_borrow_mut(|cache| {
             if let Some((_, d)) = cache.iter().find(|(t, _)| t.as_ptr() == Arc::as_ptr(track)) {

@@ -140,14 +140,14 @@ pub fn section(p: &Palette) -> El {
     col().gap(SMALL_GAP).child(rule(p).mb(SMALL_GAP))
 }
 
-/// Label and value rows: `dt` muted on the left, `dd` tabular on the right.
+/// Label and value rows: `dt` muted on the left, `dd` tabular on the right, below if both don't fit.
 pub fn stats(p: &Palette, rows: impl IntoIterator<Item = (String, String)>) -> El {
     col().gap(4.0).children(rows.into_iter().map(|(label, value)| {
         row()
-            .gap(GAP)
-            .justify_between()
-            .child(words(label, theme::body(), p.muted))
-            .child(text(value).font(theme::tabular(theme::body())).color(p.fg))
+            .flex_wrap()
+            .gaps(0.0, GAP)
+            .child(words(label, theme::body(), p.muted).shrink())
+            .child(text(value).font(theme::tabular(theme::body())).color(p.fg).align(Align::End).grow(1.0))
     }))
 }
 
@@ -260,11 +260,15 @@ pub fn tag(p: &Palette, s: impl Into<String>) -> El {
     pill(s, theme::tab(), p.muted).fill(p.line)
 }
 
+fn pressable(p: &Palette, label: String, face: El) -> El {
+    el().center().min_h(TOUCH).min_w(TOUCH).role("button").label(label).focus_ring(BORDER, 0.0, p.fg).press_scale(0.95).child(face)
+}
+
 /// A pressable tag, e.g. to remove it: give it a `label` saying so.
 pub fn chip(p: &Palette, s: impl Into<String>) -> El {
     let s = s.into();
     let face = pill(s.clone(), theme::small(), p.fg).fill(p.line).px(10.0).py(4.0);
-    el().center().min_h(TOUCH).min_w(TOUCH).role("button").label(s).focus_ring(BORDER, 0.0, p.fg).press_scale(0.95).child(face)
+    pressable(p, s, face)
 }
 
 /// A `chip` for something not there yet, its outline dashed.
@@ -276,7 +280,7 @@ pub fn suggestion(p: &Palette, s: impl Into<String>) -> El {
         dashes(&Path::from_svg(&d), 1.0, ink)
     });
     let face = pill(s.clone(), theme::small(), ink).px(10.0).py(4.0).child(outline.pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)));
-    el().center().min_h(TOUCH).min_w(TOUCH).role("button").label(s).focus_ring(BORDER, 0.0, p.fg).press_scale(0.95).child(face)
+    pressable(p, s, face)
 }
 
 /// `path` stroked in dashes.
@@ -301,19 +305,13 @@ pub fn icon(d: &str, size: f32, color: Color) -> El {
     canvas(shape).size(size, size).a11y_hidden()
 }
 
-/// What goes here while nothing does yet; chain its button.
-pub fn empty(p: &Palette, d: &str, title: impl Into<String>, about: impl Into<String>) -> El {
+/// What goes here while nothing does yet, and the button that changes that.
+pub fn empty(p: &Palette, d: &str, title: impl Into<String>, about: impl Into<String>, button: El) -> El {
     let ink = p.line;
     let ring = canvas_with(move |[w, _], _| dashes(&Path::arc([w / 2.0, w / 2.0], w / 2.0 - 1.0, 0.0, std::f32::consts::TAU), 2.0, ink));
     let badge = el().size(96.0, 96.0).center().child(ring.pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))).child(icon(d, 40.0, p.muted));
-    scroll()
-        .items_center()
-        .justify_center()
-        .gap(12.0)
-        .px(24.0)
-        .child(badge)
-        .child(words(title, theme::strong(), p.fg))
-        .child(note(p, about))
+    let content = col().grow(1.0).items_center().justify_center().gap(12.0).px(24.0).child(badge);
+    scroll().child(content.child(words(title, theme::strong(), p.fg).align(Align::Center)).child(note(p, about)).child(button))
 }
 
 #[cfg(test)]

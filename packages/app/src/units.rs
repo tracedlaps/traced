@@ -1,6 +1,7 @@
 //! SI values as the user reads them.
 
 use chrono::TimeDelta;
+use traced_core::track::Track;
 
 use crate::prefs::choice;
 
@@ -47,6 +48,16 @@ impl Units {
     pub fn length(self, m: impl Into<f64>) -> String {
         format!("{:.0} {}", m.into() * self.per_m(), self.length_unit())
     }
+
+    /// `track`'s timed length and how many sectors it has.
+    pub fn track(self, track: &Track) -> String {
+        format!("{} · {}", self.length(timed(track)), t!("sector-count", count: track.sectors().count()))
+    }
+}
+
+/// The metres of `track` that are timed: start to finish, or a lap.
+pub fn timed(track: &Track) -> f64 {
+    track.sectors().map(|sector| sector.length).sum()
 }
 
 /// `m:ss.t`, cut off rather than rounded.

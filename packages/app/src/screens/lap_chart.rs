@@ -17,7 +17,7 @@ use crate::{
 const W: f64 = 360.0;
 const H: f64 = 190.0;
 /// Room for values on the left, zone numbers above and distances below.
-const LEFT: f64 = 28.0;
+const LEFT: f64 = 36.0;
 const TOP: f64 = 14.0;
 const BOTTOM: f64 = 18.0;
 
@@ -152,6 +152,7 @@ pub fn view(
         |style: StrokeStyle, color| canvas(Shape::new().stroke_styled([[0.0, 1.0], [18.0, 1.0]], false, 2.0, style, color)).size(18.0, 2.0);
     let words = |s: String| text(s).font(theme::text_style(14.4, 400.0)).color(p.muted);
     let legend = row()
+        .flex_wrap()
         .mt(theme::GAP)
         .gap(theme::GAP)
         .items_center()
@@ -161,16 +162,18 @@ pub fn view(
             let name = words(t!("pb")).font(theme::text_style(14.4, 700.0)).color(p.accent);
             row().gap(6.0).items_center().child(key(dash(&[4.0, 3.0]), p.muted)).child(name)
         }));
-    let part = |i: usize, style, color| text("").font(theme::tabular(style)).color(color).live_text_reflow(&reading.text[i]);
+    let part =
+        |i: usize, style, color| text("").font(theme::tabular(style)).color(color).wrap().shrink().live_text_reflow(&reading.text[i]);
     let readout = row()
-        .gap(4.0)
+        .flex_wrap()
+        .gaps(0.0, 4.0)
         .min_h(theme::body().size * 1.4)
         .child(part(0, theme::body(), p.muted))
         .child(part(1, theme::h3(), p.fg))
         .child(part(2, theme::body(), p.muted));
 
     let zones: Vec<_> = lap.zones.iter().map(|z| (z.at_m, z.end_m)).collect();
-    let label = |s: String| text(s).font(theme::tabular(theme::text_style(9.5, 400.0))).color(p.muted);
+    let label = |s: String| text(s).font(theme::axis()).color(p.muted);
     // Centred on a point of the drawing.
     let at = |x: f64, y: f64, s: String| el().absolute_frac((x / W) as f32, (y / H) as f32).size(0.0, 0.0).center().child(label(s));
     let d_step = nice(plot.length * units.per_m()) / units.per_m();
@@ -282,7 +285,10 @@ mod tests {
     use rune::{Runtime, TouchPhase};
 
     use super::*;
-    use crate::{screens::report::tests::drag, state::State, test};
+    use crate::{
+        state::State,
+        test::{self, drag},
+    };
 
     /// The chart scene, its report loaded again as the screen does, and the speed chart's place.
     fn charted(height: f32) -> (Runtime<State>, [f32; 4]) {

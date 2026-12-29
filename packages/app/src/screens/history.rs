@@ -28,7 +28,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let page = widgets::page().child(widgets::h1(p, t!("history")));
     if s.recordings.is_empty() {
         let choose = button(p, Kind::Primary, t!("choose-track")).px(24.0).py(14.0).on_press(|s: &mut State| s.push(Route::Tracks));
-        return page.child(widgets::empty(p, icons::HISTORY, t!("no-recordings"), t!("no-recordings-body")).child(choose));
+        return page.child(widgets::empty(p, icons::HISTORY, t!("no-recordings"), t!("no-recordings-body"), choose));
     }
     let rows = col().w_full().gap(SMALL_GAP).growth(GrowthSpec::default()).virtual_rows(
         s.recordings.len(),
