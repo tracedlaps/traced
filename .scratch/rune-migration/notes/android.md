@@ -7,6 +7,7 @@
 - In a release build only launch, `register`, `take_incoming`, Back and reopening ran; the rest was exercised in debug builds (same Kotlin, nothing minified).
 - The arm64 APK ran only through the emulator's translation, and the AAB not at all.
 - `install_update` was followed up to Android's "unknown apps" question, not through an install.
+- The service's on/off race was shown on API 37 only; for API 26 to 36, AOSP's source reads the same.
 - Text size: only that the screen and its input survive a change. `min 26` devices weren't tried: the only image is Android 17 (API 37).
 
 ## Shape
@@ -15,7 +16,11 @@
 - `MainActivity` hands its four plugins to Rust (`register`, in `platform/android/plugin.rs`) before Rune starts, so Rust looks up no class
   by name and needs no class loader. They live as long as the process and reach dialogs through `MainActivity.current`, so they work
   after the activity is recreated.
-- The location dialog asks for fine and coarse together, as Android 12+ wants; the old app asked for fine alone.
+- The location dialog asks for fine and coarse together, as Android 12+ wants; the old app asked for fine alone. See "Approximate" below.
+- `RecordingService.wanted` is the latest wish; every start of the service, late ones too, goes to the foreground and then stops itself if it's
+  false. Off is one more start, never `stopService`; `stopSelf(startId)` leaves it running if it was wanted again since. The screen flag goes by `wanted` too.
+- `onResume` starts the service again while something records, as Android refuses it to an app that was just left.
+- `build-android.sh` prints `traced.apk` or `traced.aab`, a hard link to Gradle's file: the site links to `releases/latest/download/traced.apk`.
 - `fetch` sends Traced's User-Agent (Nominatim's policy); the old Kotlin sent none.
 - `tracing` goes to logcat, tag `Rune`, from INFO up.
 - Versions come from `packages/app/Cargo.toml`. Gradle signs, strips, and puts the symbols in the AAB, where Play finds them.
@@ -46,6 +51,38 @@
 | `take_incoming` | `.gpx` from Files by VIEW, cold and running, and by SEND |
 | `fetch` | text online; the URL as error on a 404; `OFFLINE` in airplane mode |
 | `install_update` | v0.9.0 downloaded, installer asked for permission |
+
+## Service race
+
+`stopService` between `startForegroundService` and the service's `startForeground` makes Android crash the app: the documentation gives a started
+service a few seconds to call it, and AOSP's `ActiveServices.bringDownServiceLocked` crashes it at once if it's brought down before (read at 8.0, 12, 14 and 16).
+
+| | Before | After |
+|---|---|---|
+| Editor -> Record a track, left within about 50 ms, 8 busy loops running | `ForegroundServiceDidNotStartInTimeException` at the 24th try | 96 tries: no crash |
+| the same, idle phone | no crash in 324 tries | not run |
+| probe: on from a thread, off from it or a frame, 0-15 ms apart | crash at the 4th | 300 idle, 300 loaded, 12 short runs: no crash |
+| service, notification, wake lock after the last off | | gone each time |
+| screen flag after the last off (probe, no location permission) | left on after 5 of 12 runs | off after all (with the permission) |
+
+Start, then Home at once (one `adb shell`): the service was started before Android left the app, and comes up. With the start held up by a probe:
+
+| Home before the service's start, by | Android | Before | After |
+|---|---|---|---|
+| about 2 s | allows the start, refuses `startForeground` (type location) | recording carries on without a service, for good | the same until the user returns, then the service comes up |
+| about 15 s | `startForegroundService() not allowed` | the same, with a warning in logcat | the same |
+
+The recording is journalled all along and kept: finished, or marked interrupted if Android closed the app. Without the service it gets no
+promise of fixes, so it can have a gap, which nothing on screen tells. Checked again with the fix: 32 s with the screen off (63 fixes), `kill -9` while recording (service
+gone, "Your last recording was cut short" on the next launch).
+
+## "Approximate" and blocked location
+
+- Fixed: the app never showed "blocked" nor Open settings, also after a plain "Don't allow" twice, a dead end. `Recorder::resume` reads
+  `checkPermissions` after each request, and that never said blocked. It now repeats what the last request found.
+- Approximate, then: "denied, needed to record", with "blocked" and Open settings. Start asks "Change to precise?" up to twice more, then only Settings
+  helps; "Use precise location" there, back, Start: records.
+- After the first Approximate "blocked" is early, as Start still asks: Android shows no difference (no rationale either way).
 
 | Row | State | Shown |
 |---|---|---|
