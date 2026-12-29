@@ -117,7 +117,7 @@ mod tests {
 
     #[test]
     fn a_stroke_keeps_its_course_with_few_points() {
-        let cam = Camera { center: [0.5; 2], zoom: 0.0, size: [400.0; 2] };
+        let cam = Camera { center: [0.5; 2], zoom: 0.0, size: [400.0; 2], covered: 0.0 };
         let points = |line: &[[f32; 2]]| {
             let shape = stroke(Shape::new(), &cam, line.iter().map(|&p| cam.world(p)), 1.0, crate::theme::DARK.accent);
             format!("{shape:?}")

@@ -22,19 +22,19 @@ use crate::{
 
 pub struct Ui {
     /// Its name is in `name` until it's saved.
-    draft: Draft,
+    pub draft: Draft,
     /// As it was opened, to tell whether its gates moved.
     original: Option<TrackBuilder>,
     /// Earlier drafts, for undo; the name and tags aren't undone.
     history: Vec<Draft>,
     mode: Mode,
-    selected: Option<usize>,
+    pub selected: Option<usize>,
     built: Result<Arc<Track>, TrackBuildError>,
     /// `built`, or while a placement is what fails, the track with gates on its ends only.
     drawn: Option<Arc<Track>>,
     name: TextEdit,
     tag: TextEdit,
-    map: Map,
+    pub map: Map,
     error: Option<fn() -> String>,
     /// How many recordings go with it, while deleting it waits for a yes.
     deleting: Option<usize>,
@@ -292,7 +292,7 @@ fn actions(s: &State, p: &Palette) -> Vec<El> {
     let savable = !ui.busy && ui.built.is_ok() && !ui.name.text.trim().is_empty() && !(live && moved());
     let close = if d.uuid.is_some() { t!("cancel") } else { t!("discard") };
     let close = button(p, Kind::Secondary, close).press_if(!ui.busy, |s: &mut State| {
-        s.push(if s.editor.draft.uuid.is_some() { Route::Tracks } else { Route::Import });
+        leave(s, if s.editor.draft.uuid.is_some() { Route::Tracks } else { Route::Import });
     });
     let mut actions = Vec::new();
     actions.extend(ui.error.map(|e| widgets::error(p, e()).key("error")));
@@ -323,6 +323,12 @@ fn save(s: &mut State) {
     store(s, || t!("save-failed"), move |storage| storage.put_track(&track));
 }
 
+/// Goes on to `r`, from where back leads to what was before the editor: there's nothing left to edit in it.
+fn leave(s: &mut State, r: Route) {
+    s.back();
+    s.push(r);
+}
+
 /// Makes `change` off the UI thread, as it may time every recording again; then shows the tracks, or that it `failed`.
 fn store(s: &mut State, failed: fn() -> String, change: impl FnOnce(&Storage) -> Option<()> + Send + 'static) {
     s.editor.busy = true;
@@ -335,7 +341,7 @@ fn store(s: &mut State, failed: fn() -> String, change: impl FnOnce(&Storage) ->
             Some(done) => {
                 (s.saved_tracks, s.recordings) = done;
                 if here {
-                    s.push(Route::Tracks);
+                    leave(s, Route::Tracks);
                 }
             }
             None if here => s.editor.error = Some(failed),
@@ -554,6 +560,41 @@ mod tests {
         press(&mut rt, "Delete track");
         test::until(&mut rt, |s| *s.route() == Route::Tracks);
         assert!(rt.state.storage.load_spec(id).is_none() && rt.state.saved_tracks.iter().all(|t| t.uuid != id));
+    }
+
+    #[test]
+    fn back_after_saving_deleting_or_closing_skips_the_editor() {
+        let mut rt = test::app();
+        for (id, ends) in [
+            (None, vec!["Save track"]),
+            (None, vec!["Discard"]),
+            (Some(0), vec!["Save track"]),
+            (Some(0), vec!["Cancel"]),
+            (Some(1), vec!["Delete track"; 2]),
+        ] {
+            let id = id.map(|i: usize| PRESETS[i].track.uuid());
+            rt.update(|s, _| {
+                s.show(Route::Import);
+                match id {
+                    Some(id) => s.push(Route::EditTrack(id)),
+                    None => {
+                        s.push(Route::RecordTrack);
+                        edit(s, Draft { uuid: None, ..Draft::from_spec(&PRESETS[0].track) });
+                    }
+                }
+            });
+            frames(&mut rt);
+            for &end in &ends {
+                press(&mut rt, end);
+            }
+            test::until(&mut rt, |s| matches!(s.route(), Route::Tracks | Route::Import));
+            if *rt.state.route() == Route::Tracks {
+                rt.key(Key::Escape.into());
+                frames(&mut rt);
+            }
+            assert_eq!(*rt.state.route(), Route::Import, "{ends:?}");
+        }
+        assert_eq!(rt.state.saved_tracks.len(), 2, "one saved, one deleted");
     }
 
     /// Saves a recording of 130 s round `track` at 72 km/h.

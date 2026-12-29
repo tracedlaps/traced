@@ -28,7 +28,7 @@ Differs from `00-shared.md`: `map` also takes the palette and the view's `trace`
 `View`. `s.recorder.locate()` is "my location".
 
 The map keeps its drags from a parent with `claims_drag_axis(true)` and `touch_drag_axis(true)`, as Core's shell has, and from a scrolling
-page: tested under such a parent of its own, not under the shell. Don't use `on_edge_drag` over it.
+page: tested in `saved_results.rs` and `shell.rs`. Don't use `on_edge_drag` over it.
 
 Without `search`, "Finding your location…" and "not found" show in the box's place. The old map hid them with the box.
 
@@ -36,6 +36,8 @@ Without `search`, "Finding your location…" and "not found" show in the box's p
 
 - The view is laid out for the camera `base`, 160 pt past each edge. `Map::cam` moves off it through two `Live` values; past the margin or
   half a zoom level it's laid out again (`place`).
+- "My location" and searches go through `ask`: a reply counts only for the map that asked, and only if it's its latest request.
+- Without a search box the buttons' height is `Camera::covered`: following and fitting use the part above them.
 - `poll` keeps the shown map in a thread-local that `map()` sets on each build, so a screen that was left stops asking for frames.
 - Lines are in world coordinates, worked out once per `Arc<Track>`. `stroke` drops what's out of view or within half a point of straight:
   a 12 000-point path went from about 12 900 drawn pieces to 1 850, everything on the map included.
@@ -46,11 +48,12 @@ Without `search`, "Finding your location…" and "not found" show in the box's p
 
 ## Checks
 
-`cargo test -p app map::`. By hand, `cargo test -p app map::tests::<name> -- --ignored --nocapture`: `snaps` (scenes to
+`cargo test -p app map::`. By hand, `cargo test -p app map::tests::<name> -- --ignored --nocapture`: `snaps` (to
 `target/snaps/map-*.png`), `real_services` (Esri, OSM, Nominatim), `frame_times` (add `--profile app-release`).
-The scenes live in `map/tests.rs` because `State` has no map yet; the screens that show one bring their own.
+`snaps` has what the screens' own scenes don't show. The tests drive the editor's map and Live's.
 
-CPU per frame, app-release, on a desktop with other builds running (240 frames each, 12 000-point path). Not measured on a phone:
+CPU per frame, app-release, on a desktop with other builds running (240 frames each, 12 000-point path). Not measured on a phone.
+From before `frame_times` ran in the whole editor, so without its sheet:
 
 | | 40 waypoints, median / 99% / worst ms | 300 waypoints |
 |---|---|---|

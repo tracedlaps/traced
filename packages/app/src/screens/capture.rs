@@ -15,7 +15,7 @@ use crate::{
     draft::Draft,
     map::{self, Map, Options, View},
     platform::Permission,
-    recorder::{self, Run, refusal},
+    recorder::{self, Run, refusal, waypoint},
     scenes::Scene,
     state::{Route, State},
     theme::{self, theme},
@@ -49,7 +49,7 @@ fn map(s: &mut State) -> &mut Map {
         }
         if run.fix != ui.me {
             ui.me = run.fix;
-            ui.map.follow(run.fix.map(|fix| Waypoint::new(fix.longitude, fix.latitude)));
+            ui.map.follow(run.fix.map(waypoint));
         }
     }
     if !ui.stopping {

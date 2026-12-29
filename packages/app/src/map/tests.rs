@@ -1,69 +1,31 @@
-//! The map on a screen of its own: under an "Up" that steals sideways drags as the tabs do, in a page that scrolls.
-//! `cargo test -p app map::tests::<name> -- --ignored --nocapture` runs what's for the eye: `snaps` renders the scenes
-//! to `target/snaps/map-*.png`, `real_services` those with real tiles, `frame_times` prints them (`--profile app-release`).
+//! The map on the screens that show one, mostly the editor's.
+//! `cargo test -p app map::tests::<name> -- --ignored --nocapture` runs what's for the eye: `snaps` renders it to
+//! `target/snaps/map-*.png`, `real_services` with real tiles, `frame_times` prints them (`--profile app-release`).
 
 use std::{
     sync::atomic::{AtomicBool, Ordering},
     time::Duration,
 };
 
-use rune::{App, AppSpec, Cx, Env, Ime, Key, Runtime, TouchPhase, WheelEvent, encode_png_rgba8, tooling::HeadlessStepperConfig};
+use futures::{FutureExt, channel::oneshot};
+use rune::{App, Ime, Key, Runtime, TouchPhase, WheelEvent, encode_png_rgba8, tooling::HeadlessStepperConfig};
 
 use super::*;
-use crate::{draft::Draft, prefs::Language, theme::theme, tracks::PRESETS, widgets};
+use crate::{
+    draft::Draft,
+    prefs::Language,
+    screens::{editor, live},
+    state::Route,
+    test,
+    tracks::PRESETS,
+};
 
-/// What the app's `State` will hold once screens show maps.
-#[derive(Default)]
-struct Demo {
-    map: Map,
-    view: View,
-    options: Options,
-    events: Vec<MapEvent>,
-    /// Sideways movement the map let through.
-    swiped: f32,
-    left: bool,
+fn map(rt: &mut Runtime<State>) -> &mut Map {
+    &mut rt.state.editor.map
 }
 
-thread_local!(static DEMO: *mut Demo = Box::into_raw(Box::default()));
-
-/// This test's. Rune's handlers and views never overlap, so neither do the borrows.
-fn demo<'a>() -> &'a mut Demo {
-    unsafe { &mut *DEMO.with(|d| *d) }
-}
-
-fn get(_: &mut State) -> &mut Map {
-    &mut demo().map
-}
-
-fn screen(s: &State, cx: &mut Cx<State>) -> El {
-    crate::i18n::apply(s.language, cx.system_languages());
-    let (p, d) = (theme(s, cx), demo());
-    if d.left {
-        return el();
-    }
-    let map = map(p, &d.map, &d.view, d.options, get, |_, e| demo().events.push(e));
-    let page =
-        widgets::scroll().child(col().h(600.0).child(map)).child(col().h(900.0).padding(16.0).child(widgets::h2(p, "Below the map")));
-    col()
-        .w_full()
-        .h_full()
-        .fill(p.bg)
-        .claims_drag_axis(true)
-        .touch_drag_axis(true)
-        .on_drag(|_: &mut State, d, _| demo().swiped = d.dx)
-        .child(page)
-}
-
-fn spec() -> AppSpec<State> {
-    let poll = |s: &mut State, now, tx: &mut Tx| bg::drain(s) | poll(s, now, tx);
-    AppSpec { view: screen, poll: Some(poll), scenes: SCENES, ..crate::spec() }
-}
-
-fn app() -> Runtime<State> {
-    let mut rt = App::new(spec()).headless_runtime((412.0, 915.0), Env::new(true, 1.0));
-    rt.check_live_only(false);
-    frames(&mut rt, 3);
-    rt
+fn points(rt: &Runtime<State>) -> &[Waypoint] {
+    &rt.state.editor.draft.waypoints
 }
 
 fn frames(rt: &mut Runtime<State>, n: usize) {
@@ -71,15 +33,56 @@ fn frames(rt: &mut Runtime<State>, n: usize) {
 }
 
 /// Frames until `done`, for tiles from other threads.
-fn until(rt: &mut Runtime<State>, done: impl Fn() -> bool) {
+fn until(rt: &mut Runtime<State>, done: impl Fn(&Map) -> bool) {
     for _ in 0..3000 {
         rt.frame(0.05);
-        if done() {
+        if done(map(rt)) {
             return;
         }
         std::thread::sleep(Duration::from_millis(5));
     }
     panic!("still waiting");
+}
+
+fn preset() -> Draft {
+    Draft::from_spec(&PRESETS[0].track)
+}
+
+/// `draft` in the editor, its map `set` up before it's shown.
+fn editing(draft: Draft, set: fn(&mut Map)) -> Runtime<State> {
+    let mut rt = test::app();
+    rt.check_live_only(false);
+    rt.state.show(Route::Import);
+    editor::edit(&mut rt.state, draft);
+    set(map(&mut rt));
+    frames(&mut rt, 3);
+    rt
+}
+
+/// The first preset.
+fn app() -> Runtime<State> {
+    editing(preset(), |_| {})
+}
+
+/// Two points a drag can tell apart, across the middle.
+fn two_points() -> Runtime<State> {
+    editing(Draft::imported(String::new(), [5.97, 5.98].map(|x| Waypoint::new(x, 49.547)).into()), |_| {})
+}
+
+/// A new track, on a phone that's nowhere.
+fn blank() -> Runtime<State> {
+    let mut rt = editing(Draft::default(), |_| {});
+    until(&mut rt, |m| m.note == Some(Note::Lost));
+    rt
+}
+
+/// The bare map on Live, at `size`.
+fn replay(size: (f32, f32), language: Language) -> Runtime<State> {
+    let mut rt = test::app_at(size, true);
+    rt.state.language = language;
+    live::SCENES.iter().find(|(name, _)| *name == "live-replay-untimed").unwrap().1(&mut rt.state);
+    frames(&mut rt, 5);
+    rt
 }
 
 /// A finger from `from` to `to` in `steps` frames; `lift` leaves it down when false.
@@ -102,264 +105,295 @@ fn tap(rt: &mut Runtime<State>, at: [f32; 2]) {
     finger(rt, at, at, 1, true);
 }
 
-/// How far the page went, under the map.
-fn scrolled(rt: &Runtime<State>) -> f32 {
-    -rt.elements().iter().find(|e| e.key.as_deref() == Some("map")).unwrap().rect[1]
-}
-
-/// The first preset, as the editor shows it.
-fn preset() {
-    let d = demo();
-    let draft = Draft::from_spec(&PRESETS[0].track);
-    d.view = View {
-        classes: (0..draft.waypoints.len()).map(|i| draft.class(i, i == 8)).collect(),
-        closed: draft.closed,
-        midpoints: true,
-        overlay: Some(Arc::new(draft.build().unwrap())),
-        points: draft.waypoints,
-    };
-}
-
-/// Two points a drag can tell apart, and the map's scale fixed around them.
-fn two_points() {
-    let d = demo();
-    d.view.points = [[5.97, 49.547], [5.98, 49.547]].map(|[x, y]| Waypoint::new(x, y)).into();
-    d.view.classes = vec!["waypoint start".into(), "waypoint finish selected".into()];
-    d.view.midpoints = true;
-}
-
-fn at(i: usize) -> [f32; 2] {
-    let d = demo();
-    d.map.cam.screen(world(d.view.points[i]))
+fn at(rt: &Runtime<State>, i: usize) -> [f32; 2] {
+    rt.state.editor.map.cam.screen(world(points(rt)[i]))
 }
 
 fn close(a: [f32; 2], b: [f32; 2]) -> bool {
     (a[0] - b[0]).hypot(a[1] - b[1]) < 0.6
 }
 
+fn shows(rt: &Runtime<State>, words: &str) -> bool {
+    rt.elements().iter().any(|e| e.text.as_deref() == Some(words))
+}
+
 fn lap(n: usize) -> impl Iterator<Item = Waypoint> {
     PRESETS[0].track.waypoint_list().iter().copied().take(n)
 }
 
-#[test]
-fn fits_on_opening_and_from_its_button() {
-    preset();
-    let mut rt = app();
-    let fitted = demo().map.cam;
-    assert!((0..demo().view.points.len()).map(at).all(|[x, y]| (47.0..=365.0).contains(&x) && (47.0..=553.0).contains(&y)));
-    finger(&mut rt, [200.0, 500.0], [20.0, 300.0], 5, true);
-    assert_ne!(demo().map.cam, fitted);
-    rt.click_by_role("button", "Fit track");
-    frames(&mut rt, 2);
-    assert_eq!(demo().map.cam, fitted);
+fn found() -> Vec<Place> {
+    let names = ["Mondercange, Esch-sur-Alzette, Luxembourg", "Foetz, Mondercange, Luxembourg"];
+    names.into_iter().zip(lap(2)).map(|(n, at)| Place { name: n.into(), at }).collect()
+}
+
+fn offline(_: Layer, _: &str, _: rune::image::ConditionalRequest) -> Result<rune::image::FetchResponse, rune::ImageError> {
+    Err(rune::ImageError("unreachable".into()))
 }
 
 #[test]
-fn opens_on_the_location_without_a_track() {
+fn fits_on_opening_and_from_its_button() {
     let mut rt = app();
-    // The stub recorder finds none.
-    until(&mut rt, || demo().map.note == Some(Note::Lost));
-    demo().map.fly(Waypoint::new(5.97, 49.547));
-    assert_eq!(demo().map.cam.zoom, CLOSE);
+    let fitted = map(&mut rt).cam;
+    let inside = |[x, y]: [f32; 2]| (47.0..=fitted.size[0] - 47.0).contains(&x) && (47.0..=fitted.size[1] - 47.0).contains(&y);
+    assert!((0..points(&rt).len()).all(|i| inside(at(&rt, i))));
+    finger(&mut rt, [200.0, 380.0], [20.0, 200.0], 5, true);
+    assert_ne!(map(&mut rt).cam, fitted);
+    rt.click_by_role("button", "Fit track");
+    frames(&mut rt, 2);
+    assert_eq!(map(&mut rt).cam, fitted);
+}
+
+#[test]
+fn a_new_track_opens_on_the_location() {
+    let mut rt = blank();
+    let here = Waypoint::new(5.97, 49.547);
+    map(&mut rt).located(Some(here));
+    let m = map(&mut rt);
+    assert_eq!((m.cam.center, m.cam.zoom, &m.note), (world(here), CLOSE, &None));
 }
 
 #[test]
 fn a_bare_map_still_finds_the_location_and_says_so() {
-    demo().options = Options { locate: false, search: false };
-    let mut rt = app();
+    let mut rt = replay((412.0, 915.0), Language::English);
+    let lost = "Couldn't find your location.";
+    rt.state.recorder.run.as_mut().unwrap().fix = None;
     frames(&mut rt, 10);
-    assert_eq!(demo().map.note, None, "not by itself");
+    assert!(!shows(&rt, lost), "not by itself");
     rt.click_by_role("button", "My location");
-    until(&mut rt, || demo().map.note == Some(Note::Lost));
-    for note in [Note::Lost, Note::Finding] {
-        demo().map.note = Some(note.clone());
-        rt.update(|_, _| ());
-        frames(&mut rt, 2);
-        rt.click_by_role("button", &note.text());
-        assert_eq!(demo().map.note, None, "pressed away");
+    std::thread::sleep(Duration::from_millis(50));
+    frames(&mut rt, 3);
+    assert!(shows(&rt, lost));
+    rt.click_by_role("button", lost);
+    frames(&mut rt, 1);
+    assert!(!shows(&rt, lost), "pressed away");
+}
+
+#[test]
+fn a_short_maps_buttons_leave_the_dot_in_view() {
+    let mut rt = replay((360.0, 640.0), Language::Portuguese);
+    let clear = |rt: &Runtime<State>| {
+        let shown = rt.elements();
+        let rect = |name: &str| shown.iter().find(|e| [&e.key, &e.label].into_iter().flatten().any(|n| n == name)).unwrap().rect;
+        let ([_, top, ..], [_, dot, _, h], [_, buttons, ..]) = (rect("map"), rect("me"), rect("Ruas"));
+        dot >= top && dot + h <= buttons
+    };
+    assert!(clear(&rt), "followed");
+    rt.click_by_role("button", "Ajustar à pista");
+    frames(&mut rt, 2);
+    assert!(clear(&rt), "fitted");
+}
+
+/// `reply` comes once the editor that asked was left, for another track or altogether.
+fn late<T: Send + 'static>(reply: fn() -> T, done: fn(&mut Map, T)) {
+    let track = Route::EditTrack(PRESETS[0].track.uuid());
+    let shown = |rt: &mut Runtime<State>| {
+        // Pushing it again would start it afresh.
+        if *rt.state.route() != track {
+            rt.update(|s, _| s.push(track));
+        }
+        frames(rt, 3);
+        let m = map(rt);
+        (m.cam, m.note.clone(), m.places.len())
+    };
+    let clean = shown(&mut app());
+    for left_for in [track, Route::Tracks] {
+        let mut rt = test::app();
+        let (answer, answered) = oneshot::channel();
+        rt.update(|s, _| {
+            s.show(Route::NewTrack);
+            ask(s, |s| &mut s.editor.map, answered.map(move |_| reply()), done);
+            s.push(left_for);
+        });
+        frames(&mut rt, 3);
+        answer.send(()).unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        frames(&mut rt, 3);
+        assert_eq!(shown(&mut rt), clean, "{left_for:?}");
     }
+}
+
+#[test]
+fn a_late_reply_moves_no_other_map() {
+    late(|| lap(1).next(), Map::located);
+    late(|| None, Map::located);
+    late(|| Ok(found()), Map::found);
+
+    // Nor the same one, once it was asked for something else.
+    let mut rt = blank();
+    let was = map(&mut rt).cam;
+    rt.update(|s, _| {
+        ask(s, |s| &mut s.editor.map, async { lap(1).next() }, Map::located);
+        ask(s, |s| &mut s.editor.map, async { Ok(found()) }, Map::found);
+    });
+    until(&mut rt, |m| !m.places.is_empty());
+    frames(&mut rt, 3);
+    assert_eq!(map(&mut rt).cam, was);
 }
 
 #[test]
 fn a_finger_pans_without_rebuilding_and_the_fling_stops() {
-    preset();
     let mut rt = app();
-    let (before, rebuilds) = (demo().map.cam, rt.stats.rebuilds);
-    finger(&mut rt, [250.0, 450.0], [190.0, 390.0], 6, true);
-    assert_ne!(demo().map.fling, [0.0; 2]);
-    let (lifted, under) = (demo().map.cam, before.world([200.0, 200.0]));
+    let (before, rebuilds) = (map(&mut rt).cam, rt.stats.rebuilds);
+    finger(&mut rt, [250.0, 380.0], [190.0, 320.0], 6, true);
+    assert_ne!(map(&mut rt).fling, [0.0; 2]);
+    let (lifted, under) = (map(&mut rt).cam, before.world([200.0, 200.0]));
     assert!(lifted.screen(under)[0] < 145.0);
     frames(&mut rt, 10);
-    assert!(demo().map.cam.center[0] > lifted.center[0], "still moving");
+    assert!(map(&mut rt).cam.center[0] > lifted.center[0], "still moving");
     frames(&mut rt, 200);
-    let rest = demo().map.cam;
-    assert_eq!(demo().map.fling, [0.0; 2]);
+    let rest = map(&mut rt).cam;
+    assert_eq!(map(&mut rt).fling, [0.0; 2]);
     frames(&mut rt, 10);
-    assert_eq!((demo().map.cam, rt.next_wake()), (rest, None), "and asks for no more frames");
+    assert_eq!((map(&mut rt).cam, rt.next_wake()), (rest, None), "and asks for no more frames");
     assert!(rt.stats.rebuilds - rebuilds <= 3, "{} rebuilds", rt.stats.rebuilds - rebuilds);
-    assert_eq!((demo().swiped, scrolled(&rt), demo().events.len()), (0.0, 0.0, 0));
+    assert!(points(&rt) == preset().waypoints);
 }
 
 #[test]
 fn a_tap_that_stops_a_fling_adds_nothing() {
-    two_points();
-    let mut rt = app();
-    finger(&mut rt, [250.0, 450.0], [100.0, 450.0], 4, true);
-    tap(&mut rt, [200.0, 450.0]);
-    assert_eq!((demo().map.fling, demo().events.len()), ([0.0; 2], 0));
-    let under = demo().map.cam.world([200.0, 450.0]);
-    tap(&mut rt, [200.0, 450.0]);
-    tap(&mut rt, [200.0, 450.0]);
-    assert_eq!(demo().events, [MapEvent::TapMap(waypoint(under)); 2], "two quick taps are two points");
+    let mut rt = two_points();
+    finger(&mut rt, [250.0, 350.0], [100.0, 350.0], 4, true);
+    tap(&mut rt, [250.0, 350.0]);
+    assert_eq!((map(&mut rt).fling, points(&rt).len()), ([0.0; 2], 2));
+    let taps = [[250.0, 350.0], [330.0, 330.0]];
+    taps.into_iter().for_each(|at| tap(&mut rt, at));
+    assert_eq!(points(&rt).len(), 4, "two quick taps are two points");
+    assert!(close(at(&rt, 2), taps[0]) && close(at(&rt, 3), taps[1]));
 }
 
 #[test]
 fn two_fingers_zoom_about_themselves_and_add_nothing() {
-    two_points();
-    let mut rt = app();
-    let before = demo().map.cam;
-    let under = before.world([200.0, 400.0]);
-    rt.touch(1, TouchPhase::Started, 160.0, 400.0, 0.0);
-    rt.touch(2, TouchPhase::Started, 240.0, 400.0, 0.0);
+    let mut rt = two_points();
+    let before = map(&mut rt).cam;
+    let under = before.world([200.0, 350.0]);
+    rt.touch(1, TouchPhase::Started, 160.0, 350.0, 0.0);
+    rt.touch(2, TouchPhase::Started, 240.0, 350.0, 0.0);
     for i in 1..=10 {
         let (d, t) = (i as f32 * 8.0, f64::from(i) * 0.016);
-        rt.touch(1, TouchPhase::Moved, 160.0 - d, 400.0, t);
-        rt.touch(2, TouchPhase::Moved, 240.0 + d, 400.0, t);
+        rt.touch(1, TouchPhase::Moved, 160.0 - d, 350.0, t);
+        rt.touch(2, TouchPhase::Moved, 240.0 + d, 350.0, t);
         frames(&mut rt, 1);
     }
-    rt.touch(1, TouchPhase::Ended, 80.0, 400.0, 0.2);
-    rt.touch(2, TouchPhase::Ended, 320.0, 400.0, 0.2);
+    rt.touch(1, TouchPhase::Ended, 80.0, 350.0, 0.2);
+    rt.touch(2, TouchPhase::Ended, 320.0, 350.0, 0.2);
     frames(&mut rt, 2);
-    let cam = demo().map.cam;
+    let cam = map(&mut rt).cam;
     assert!(cam.zoom - before.zoom > 1.0, "{} to {}", before.zoom, cam.zoom);
-    assert!(close(cam.screen(under), [200.0, 400.0]), "{:?}", cam.screen(under));
-    assert_eq!((demo().events.len(), demo().swiped, scrolled(&rt)), (0, 0.0, 0.0));
+    assert!(close(cam.screen(under), [200.0, 350.0]), "{:?}", cam.screen(under));
+    assert_eq!(points(&rt).len(), 2);
 }
 
 #[test]
 fn a_wheel_zooms_about_the_pointer_to_19() {
-    two_points();
-    let mut rt = app();
-    let under = demo().map.cam.world([100.0, 200.0]);
-    let before = demo().map.cam.zoom;
-    let notch = |rt: &mut Runtime<State>, dy| rt.wheel_event(WheelEvent::new(0.0, dy).at(100.0, 200.0).precise(false));
+    let mut rt = two_points();
+    let before = map(&mut rt).cam;
+    let under = before.world([100.0, 150.0]);
+    let notch = |rt: &mut Runtime<State>, dy| rt.wheel_event(WheelEvent::new(0.0, dy).at(100.0, 150.0).precise(false));
     notch(&mut rt, 120.0);
     frames(&mut rt, 30);
-    assert!(demo().map.cam.zoom > before);
-    assert!(close(demo().map.cam.screen(under), [100.0, 200.0]));
+    assert!(map(&mut rt).cam.zoom > before.zoom);
+    assert!(close(map(&mut rt).cam.screen(under), [100.0, 150.0]));
     for _ in 0..30 {
         notch(&mut rt, 400.0);
         frames(&mut rt, 2);
     }
-    assert_eq!(demo().map.cam.zoom, 19.0);
+    assert_eq!(map(&mut rt).cam.zoom, 19.0);
 }
 
 #[test]
 fn markers_tap_drag_and_insert() {
-    two_points();
-    let mut rt = app();
+    let mut rt = two_points();
     // Zoomed out a little without laying it out again: markers keep their size and place.
-    demo().map.cam.zoom_at(0.8, [200.0, 300.0]);
+    map(&mut rt).cam.zoom_at(0.8, [200.0, 235.0]);
     frames(&mut rt, 1);
-    assert_ne!(demo().map.base, demo().map.cam);
-    let (cam, a, b) = (demo().map.cam, at(0), at(1));
+    let (Map { base, cam, .. }, a, b) = (&rt.state.editor.map, at(&rt, 0), at(&rt, 1));
+    let cam = *cam;
+    assert_ne!(*base, cam);
     tap(&mut rt, b);
-    assert_eq!(demo().events, [MapEvent::TapMarker(1)]);
+    assert_eq!(rt.state.editor.selected, Some(1));
 
     // Caught off its middle, it moves by what the finger does; the map stays.
+    let was = points(&rt)[0];
     finger(&mut rt, [a[0] + 9.0, a[1]], [a[0] + 49.0, a[1] - 60.0], 5, false);
     let dot = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("point-0")).unwrap().rect;
-    assert!(close([dot[0] + 20.0, dot[1] + 20.0], [a[0] + 40.0, a[1] - 60.0]), "{dot:?} from {a:?}");
+    let to = [a[0] + 40.0, a[1] - 60.0];
+    assert!(close([dot[0] + 20.0, dot[1] + 20.0], to), "{dot:?} from {a:?}");
     assert_eq!(dot[2].round(), TOUCH);
-    assert_eq!(demo().events.len(), 1, "told once lifted");
+    assert!(points(&rt)[0] == was, "told once lifted");
     rt.touch(1, TouchPhase::Ended, a[0] + 49.0, a[1] - 60.0, rt.clock());
     frames(&mut rt, 1);
-    let MapEvent::Drag(0, to) = demo().events[1] else { panic!("{:?}", demo().events) };
-    assert!(close(cam.screen(world(to)), [a[0] + 40.0, a[1] - 60.0]));
+    assert!(close(at(&rt, 0), to));
 
-    let middle = [(a[0] + b[0]) / 2.0, a[1]];
-    finger(&mut rt, middle, [middle[0], middle[1] + 50.0], 5, true);
-    let MapEvent::Insert(0, to) = demo().events[2] else { panic!("{:?}", demo().events) };
-    assert!(close(cam.screen(world(to)), [middle[0], middle[1] + 50.0]));
-    assert_eq!((demo().map.cam, demo().swiped, scrolled(&rt)), (cam, 0.0, 0.0));
+    let [x, y] = [0, 1].map(|i| (to[i] + b[i]) / 2.0);
+    finger(&mut rt, [x, y], [x, y + 50.0], 5, true);
+    assert_eq!(points(&rt).len(), 3);
+    assert!(close(at(&rt, 1), [x, y + 50.0]));
+    assert_eq!(map(&mut rt).cam, cam);
 }
 
 #[test]
 fn a_second_finger_cancels_a_markers_drag() {
-    two_points();
-    let mut rt = app();
-    let a = at(0);
+    let mut rt = two_points();
+    let (was, a) = (points(&rt).to_vec(), at(&rt, 0));
     finger(&mut rt, a, [a[0], a[1] - 60.0], 4, false);
-    rt.touch(2, TouchPhase::Started, 300.0, 500.0, rt.clock());
+    rt.touch(2, TouchPhase::Started, 300.0, 380.0, rt.clock());
     frames(&mut rt, 1);
     rt.touch(1, TouchPhase::Ended, a[0], a[1] - 60.0, rt.clock());
-    rt.touch(2, TouchPhase::Ended, 300.0, 500.0, rt.clock());
+    rt.touch(2, TouchPhase::Ended, 300.0, 380.0, rt.clock());
     frames(&mut rt, 1);
-    assert_eq!((demo().events.len(), demo().map.held), (0, None));
+    assert!(points(&rt) == was && map(&mut rt).held.is_none());
 }
 
 #[test]
 fn midpoints_only_where_there_is_room() {
-    two_points();
-    let mut rt = app();
+    let mut rt = two_points();
     let middles = |rt: &Runtime<State>| rt.elements().iter().filter(|e| e.key.as_ref().is_some_and(|k| k.starts_with("middle"))).count();
     assert_eq!(middles(&rt), 1);
     rt.update(|s, _| {
-        get(s).cam.zoom -= 3.0;
-        get(s).place();
+        s.editor.map.cam.zoom -= 3.0;
+        s.editor.map.place();
     });
     frames(&mut rt, 1);
     assert_eq!(middles(&rt), 0);
 }
 
 #[test]
-fn the_page_scrolls_and_the_tabs_swipe_outside_the_map() {
-    two_points();
-    let mut rt = app();
-    finger(&mut rt, [300.0, 800.0], [150.0, 800.0], 5, true);
-    assert!(demo().swiped < -100.0);
-    finger(&mut rt, [300.0, 800.0], [300.0, 700.0], 5, true);
-    assert!(scrolled(&rt) > 50.0);
-}
-
-#[test]
 fn the_dot_glides_and_the_map_follows_until_panned() {
-    demo().options.locate = false;
-    let mut rt = app();
+    let mut rt = blank();
     let p: Vec<_> = lap(3).collect();
-    demo().map.follow(Some(p[0]));
+    map(&mut rt).follow(Some(p[0]));
     frames(&mut rt, 1);
-    assert_eq!((demo().map.cam.zoom, demo().map.cam.center), (CLOSE, world(p[0])));
+    assert_eq!((map(&mut rt).cam.zoom, map(&mut rt).cam.center), (CLOSE, world(p[0])));
     frames(&mut rt, 60);
     let rebuilds = rt.stats.rebuilds;
-    demo().map.follow(Some(p[1]));
+    map(&mut rt).follow(Some(p[1]));
     frames(&mut rt, 30);
-    let dot = demo().map.drive.borrow().dot.unwrap();
+    let dot = map(&mut rt).drive.borrow().dot.unwrap();
     let (a, b) = (world(p[0]), world(p[1]));
     let part = (dot[0] - a[0]) / (b[0] - a[0]);
     assert!((0.4..0.6).contains(&part), "half way after half the time: {part}");
-    assert_eq!((demo().map.cam.center, rt.stats.rebuilds), (dot, rebuilds));
+    assert_eq!((map(&mut rt).cam.center, rt.stats.rebuilds), (dot, rebuilds));
 
     finger(&mut rt, [300.0, 300.0], [250.0, 300.0], 4, true);
     frames(&mut rt, 200);
-    let cam = demo().map.cam;
-    demo().map.follow(Some(p[2]));
+    let cam = map(&mut rt).cam;
+    map(&mut rt).follow(Some(p[2]));
     frames(&mut rt, 200);
-    assert_eq!((demo().map.cam, demo().map.drive.borrow().dot), (cam, Some(world(p[2]))));
-    demo().map.follow(None);
+    assert_eq!((map(&mut rt).cam, map(&mut rt).drive.borrow().dot), (cam, Some(world(p[2]))));
+    map(&mut rt).follow(None);
     frames(&mut rt, 1);
-    assert_eq!(demo().map.drive.borrow().dot, None);
+    assert_eq!(map(&mut rt).drive.borrow().dot, None);
 }
 
 #[test]
 fn a_replay_glides_along_the_path() {
-    let mut rt = app();
-    demo().map.trace(lap(20));
-    demo().map.replay(5);
+    let mut rt = blank();
+    map(&mut rt).trace(lap(20));
+    map(&mut rt).replay(5);
     frames(&mut rt, 60);
-    demo().map.replay(9);
+    map(&mut rt).replay(9);
     frames(&mut rt, 30);
-    let drive = demo().map.drive.borrow();
+    let drive = map(&mut rt).drive.borrow();
     let behind = drive.behind.unwrap();
     assert!((5.5..6.5).contains(&behind), "from index 4 to 8: {behind}");
     assert_eq!(drive.dot, drive.at(behind));
@@ -368,35 +402,29 @@ fn a_replay_glides_along_the_path() {
 #[test]
 fn tiles_come_back_once_online() {
     static ONLINE: AtomicBool = AtomicBool::new(false);
-    preset();
-    demo().map.tiles.fetch = |layer, url, on_disk| match ONLINE.load(Ordering::Relaxed) {
-        true => tiles::drawn(layer, url, on_disk),
-        false => Err(rune::ImageError("unreachable".into())),
+    let mut rt = editing(preset(), |m| {
+        m.tiles.fetch = |layer, url, on_disk| match ONLINE.load(Ordering::Relaxed) {
+            true => tiles::drawn(layer, url, on_disk),
+            false => offline(layer, url, on_disk),
+        }
+    });
+    let ready = |m: &Map| {
+        let tiles = m.base.tiles(m.layer.level(m.base.zoom));
+        tiles.iter().all(|&t| m.tiles.get(m.layer, t).is_some_and(|i| i.is_ready() && i.error().is_none()))
     };
-    let mut rt = app();
-    let ready = || {
-        let m = &demo().map;
-        m.base
-            .tiles(m.layer.level(m.base.zoom))
-            .iter()
-            .all(|&t| m.tiles.get(m.layer, t).is_some_and(|i| i.is_ready() && i.error().is_none()))
-    };
-    until(&mut rt, || demo().map.tiles.any_failed());
-    assert!(!ready());
+    until(&mut rt, |m| m.tiles.any_failed());
+    assert!(!ready(map(&mut rt)));
     frames(&mut rt, 1);
     assert!(rt.next_wake().is_some(), "tries again by itself");
     ONLINE.store(true, Ordering::Relaxed);
-    until(&mut rt, || ready() && !demo().map.tiles.any_failed());
+    until(&mut rt, |m| ready(m) && !m.tiles.any_failed());
 }
 
 #[test]
 fn nothing_is_asked_for_once_the_screen_is_left() {
-    preset();
-    demo().map.tiles.fetch = |_, _, _| Err(rune::ImageError("unreachable".into()));
-    let mut rt = app();
-    until(&mut rt, || demo().map.tiles.any_failed());
-    demo().left = true;
-    rt.update(|_, _| {});
+    let mut rt = editing(preset(), |m| m.tiles.fetch = offline);
+    until(&mut rt, |m| m.tiles.any_failed());
+    rt.update(|s, _| s.push(Route::Tracks));
     frames(&mut rt, 600);
     assert_eq!(rt.next_wake(), None);
 }
@@ -404,21 +432,18 @@ fn nothing_is_asked_for_once_the_screen_is_left() {
 #[test]
 fn tiles_in_memory_are_limited() {
     let mut rt = app();
-    let m = &mut demo().map;
     for x in 0..100 {
-        m.tiles.want(Layer::Streets, &[(12, 4 * x, 7), (12, 4 * x + 1, 7), (12, 4 * x + 2, 7)]);
-        until(&mut rt, || demo().map.tiles.held.values().all(|(image, _)| image.is_ready()));
-        assert!(m.tiles.held.len() <= tiles::KEEP + 3, "{}", m.tiles.held.len());
+        map(&mut rt).tiles.want(Layer::Streets, &[(12, 4 * x, 7), (12, 4 * x + 1, 7), (12, 4 * x + 2, 7)]);
+        until(&mut rt, |m| m.tiles.held.values().all(|(image, _)| image.is_ready()));
+        assert!(map(&mut rt).tiles.held.len() <= tiles::KEEP + 3, "{}", map(&mut rt).tiles.held.len());
     }
-    assert!(m.tiles.get(Layer::Streets, (12, 0, 7)).is_none());
-    assert!(m.tiles.get(Layer::Streets, (12, 4 * 90, 7)).is_some());
+    assert!(map(&mut rt).tiles.get(Layer::Streets, (12, 0, 7)).is_none());
+    assert!(map(&mut rt).tiles.get(Layer::Streets, (12, 4 * 90, 7)).is_some());
 }
 
 #[test]
 fn the_layer_button_names_the_other_and_credits_its_source() {
-    preset();
     let mut rt = app();
-    let shows = |rt: &Runtime<State>, t: &str| rt.elements().iter().any(|e| e.text.as_deref() == Some(t));
     assert!(shows(&rt, "Tiles © Esri"));
     rt.click_by_role("button", "Streets");
     frames(&mut rt, 1);
@@ -428,47 +453,51 @@ fn the_layer_button_names_the_other_and_credits_its_source() {
 #[test]
 fn a_found_place_is_flown_to() {
     let mut rt = app();
-    rt.update(|s, _| get(s).found(Ok(found())));
+    rt.update(|s, _| s.editor.map.found(Ok(found())));
     frames(&mut rt, 1);
     rt.click_by_role("button", "Foetz, Mondercange, Luxembourg");
     frames(&mut rt, 1);
-    assert_eq!((demo().map.cam.center, demo().map.places.len()), (world(found()[1].at), 0));
+    assert_eq!((map(&mut rt).cam.center, map(&mut rt).places.len()), (world(found()[1].at), 0));
     for (reply, note) in [(Ok(vec![]), Note::NoPlaces), (Err("no network".to_string()), Note::Failed("no network".into()))] {
-        get(&mut rt.state).found(reply);
-        assert_eq!(demo().map.note, Some(note));
+        map(&mut rt).found(reply);
+        assert_eq!(map(&mut rt).note, Some(note));
     }
 }
 
-fn found() -> Vec<Place> {
-    let names = ["Mondercange, Esch-sur-Alzette, Luxembourg", "Foetz, Mondercange, Luxembourg"];
-    names.into_iter().zip(lap(2)).map(|(n, at)| Place { name: n.into(), at }).collect()
-}
-
-/// Runs `scene` for a second, until its tiles are in, and renders it.
-fn snap(name: &str, scene: &str, config: HeadlessStepperConfig, language: Language) {
-    *demo() = Demo::default();
-    let mut stepper = App::new(spec()).headless_stepper(config.scene(scene).scale(2.0)).unwrap();
-    stepper.state_mut().language = language;
-    let coming = || demo().map.tiles.held.values().any(|(image, _)| !image.is_ready());
+/// Renders the first preset in the editor, its map `set`, once its tiles are in: dark and tall, or small and light.
+fn snap(name: &str, small: bool, set: fn(&mut Map)) {
+    let ((w, h), language) = if small { ((360.0, 640.0), Language::Portuguese) } else { ((412.0, 915.0), Language::English) };
+    let config = HeadlessStepperConfig::default().size(w, h).dark(!small).scale(2.0);
+    let mut stepper = App::new(crate::spec()).headless_stepper(config).unwrap();
+    let s = stepper.state_mut();
+    s.show(Route::Import);
+    s.language = language;
+    editor::edit(s, preset());
+    set(&mut s.editor.map);
     for i in 0.. {
         stepper.step_frame().unwrap();
-        if i > 60 && !coming() {
+        if i > 60 && map(stepper.runtime_mut()).tiles.held.values().all(|(image, _)| image.is_ready()) {
             break;
         }
         std::thread::sleep(Duration::from_millis(5));
     }
     let frame = stepper.step_and_read_rgba().unwrap().0;
-    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/snaps");
+    let (dir, size) = (concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/snaps"), if small { "small" } else { "tall" });
     std::fs::create_dir_all(dir).unwrap();
-    std::fs::write(format!("{dir}/map-{name}.png"), encode_png_rgba8(frame.width, frame.height, &frame.bytes).unwrap()).unwrap();
+    std::fs::write(format!("{dir}/map-{name}-{size}.png"), encode_png_rgba8(frame.width, frame.height, &frame.bytes).unwrap()).unwrap();
 }
 
+/// What the screens' own scenes don't show.
 #[test]
-#[ignore = "renders the scenes to look at"]
+#[ignore = "renders them to look at"]
 fn snaps() {
-    for (scene, _) in SCENES.iter().filter(|(name, _)| !name.starts_with("real")) {
-        snap(&format!("{scene}-dark-en"), scene, HeadlessStepperConfig::default().size(412.0, 915.0).dark(true), Language::English);
-        snap(&format!("{scene}-light-pt"), scene, HeadlessStepperConfig::default().size(360.0, 640.0).dark(false), Language::Portuguese);
+    for small in [false, true] {
+        snap("streets", small, |m| m.layer = Layer::Streets);
+        snap("search", small, |m| m.found(Ok(found())));
+        snap("offline", small, |m| {
+            m.tiles.fetch = offline;
+            m.found(Err("no network".into()));
+        });
     }
 }
 
@@ -479,14 +508,14 @@ fn real_services() {
     rt.click_by_role("textbox", "Search for a place");
     rt.ime(Ime::Commit("Mondercange, Luxembourg".into()));
     rt.key(Key::Enter.into());
-    until(&mut rt, || !demo().map.places.is_empty());
-    println!("{:?}", demo().map.places);
-    bg::run(street_at(demo().map.places[0].at), |_, name| demo().map.note = name.map(Note::Failed));
-    until(&mut rt, || demo().map.note.is_some());
-    println!("{:?}", demo().map.note);
-    for scene in ["real-satellite", "real-streets"] {
-        snap(scene, scene, HeadlessStepperConfig::default().size(412.0, 915.0).dark(true), Language::English);
-    }
+    until(&mut rt, |m| !m.places.is_empty());
+    println!("{:?}", map(&mut rt).places);
+    let at = map(&mut rt).places[0].at;
+    bg::run(street_at(at), |s, name| s.editor.map.note = name.map(Note::Failed));
+    until(&mut rt, |m| m.note.is_some());
+    println!("{:?}", map(&mut rt).note);
+    snap("real-satellite", false, |m| m.tiles.fetch = tiles::http);
+    snap("real-streets", false, |m| (m.layer, m.tiles.fetch) = (Layer::Streets, tiles::http));
 }
 
 #[test]
@@ -494,23 +523,21 @@ fn real_services() {
 fn frame_times() {
     for waypoints in [40, 300] {
         println!("{waypoints} waypoints, a 20-minute path at 10 Hz:");
-        *demo() = Demo::default();
         time_frames(waypoints);
     }
 }
 
 fn time_frames(n: usize) {
-    let mut stepper = App::new(spec()).headless_stepper(HeadlessStepperConfig::default().size(412.0, 915.0).scale(2.625)).unwrap();
-    let d = demo();
-    preset();
-    let a = d.view.points.clone();
+    let mut stepper = App::new(crate::spec()).headless_stepper(HeadlessStepperConfig::default().size(412.0, 915.0).scale(2.625)).unwrap();
+    let a = preset().waypoints;
     let along = |i: usize, n: usize| {
         let at = i as f64 / n as f64 * a.len() as f64;
         waypoint(lerp(world(a[at as usize % a.len()]), world(a[(at as usize + 1) % a.len()]), at.fract()))
     };
-    d.view.points = (0..n).map(|i| along(i, n)).collect();
-    d.view.classes = vec!["waypoint".into(); n];
-    d.map.trace((0..12_000).map(|i| along(i * 10 % 12_000, 12_000)));
+    let s = stepper.state_mut();
+    s.show(Route::Import);
+    editor::edit(s, Draft::imported("Long".into(), (0..n).map(|i| along(i, n)).collect()));
+    s.editor.map.trace((0..12_000).map(|i| along(i * 10 % 12_000, 12_000)));
     for _ in 0..200 {
         stepper.step_frame().unwrap();
         std::thread::sleep(Duration::from_millis(5));
@@ -536,22 +563,25 @@ fn time_frames(n: usize) {
     // Fast: 1200 points a second, back and forth.
     time("pan", &mut |rt, i| {
         let x = 20.0 + 360.0 * ((i as f32 / 18.0) % 2.0 - 1.0).abs();
-        rt.touch(1, if i == 0 { TouchPhase::Started } else { TouchPhase::Moved }, x, 300.0 + x / 3.0, rt.clock());
+        rt.touch(1, if i == 0 { TouchPhase::Started } else { TouchPhase::Moved }, x, 250.0 + x / 3.0, rt.clock());
     });
     time("fling", &mut |rt, i| {
         if i == 0 {
             rt.touch(1, TouchPhase::Ended, 200.0, 300.0, rt.clock());
         }
-        demo().map.fling = [900.0 * (i as f32 / 40.0).sin(), 500.0];
+        map(rt).fling = [900.0 * (i as f32 / 40.0).sin(), 500.0];
     });
-    demo().map.fit(None);
-    time("zoom", &mut |_, i| {
-        let m = &mut demo().map;
-        m.cam.zoom_at(if i / 60 % 2 == 0 { 1.02 } else { 1.0 / 1.02 }, [200.0, 300.0]);
+    time("zoom", &mut |rt, i| {
+        if i == 0 {
+            map(rt).fit(None);
+        }
+        map(rt).cam.zoom_at(if i / 60 % 2 == 0 { 1.02 } else { 1.0 / 1.02 }, [200.0, 235.0]);
     });
-    demo().map.fit(None);
     time("drag", &mut |rt, i| {
-        let [x, y] = at(5);
+        if i == 0 {
+            map(rt).fit(None);
+        }
+        let [x, y] = at(rt, 5);
         let phase = match i {
             0 => TouchPhase::Started,
             239 => TouchPhase::Cancelled,
@@ -559,14 +589,15 @@ fn time_frames(n: usize) {
         };
         rt.touch(2, phase, x + (i as f32 / 9.0).sin() * 80.0, y, rt.clock());
     });
-    demo().map.panned = false;
-    demo().map.cam.zoom = CLOSE;
     let mut follow = |what: &str, go: fn(&mut Map, usize)| {
-        demo().map.trace((0..12_000).map(|i| along(i, 12_000)));
-        demo().map.cam.zoom = CLOSE;
-        time(what, &mut |_, i| {
+        time(what, &mut |rt, i| {
+            let m = map(rt);
+            if i == 0 {
+                m.trace((0..12_000).map(|i| along(i, 12_000)));
+                (m.panned, m.cam.zoom) = (false, CLOSE);
+            }
             if i % 6 == 0 {
-                go(&mut demo().map, i)
+                go(m, i)
             }
         });
     };
@@ -577,40 +608,3 @@ fn time_frames(n: usize) {
     });
     follow("replay", |m, i| m.replay(6000 + i / 6));
 }
-
-const SCENES: &[crate::scenes::Scene] = &[
-    ("satellite", |_| preset()),
-    ("streets", |_| {
-        preset();
-        demo().map.layer = Layer::Streets;
-    }),
-    ("capture", |_| {
-        demo().options = Options { locate: false, search: false };
-        demo().map.trace(lap(20));
-        demo().map.follow(lap(20).last());
-    }),
-    ("replay", |_| {
-        preset();
-        demo().map.trace(lap(99));
-        demo().map.panned = true;
-        demo().map.replay(22);
-    }),
-    ("search", |_| {
-        preset();
-        demo().map.found(Ok(found()));
-    }),
-    ("real-satellite", |_| {
-        preset();
-        demo().map.tiles.fetch = tiles::http;
-    }),
-    ("real-streets", |_| {
-        preset();
-        demo().map.layer = Layer::Streets;
-        demo().map.tiles.fetch = tiles::http;
-    }),
-    ("offline", |_| {
-        preset();
-        demo().map.tiles.fetch = |_, _, _| Err(rune::ImageError("unreachable".into()));
-        demo().map.found(Err("no network".into()));
-    }),
-];

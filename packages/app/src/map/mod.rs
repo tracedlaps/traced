@@ -9,7 +9,7 @@ mod overlay;
 mod search;
 #[cfg(test)]
 mod tests;
-mod tiles;
+pub mod tiles;
 
 use std::{
     cell::{Cell, RefCell},
@@ -74,6 +74,8 @@ pub struct Map {
     query: TextEdit,
     places: Vec<Place>,
     note: Option<Note>,
+    /// The latest request: a reply to an earlier one, or for a map since left, matches nothing.
+    wanted: Arc<()>,
 }
 
 /// What's said under the search box, or in its place. Its words are the language's, whichever it is by then.
@@ -395,6 +397,13 @@ impl Map {
         };
     }
 
+    fn located(&mut self, here: Option<Waypoint>) {
+        self.note = here.is_none().then_some(Note::Lost);
+        if let Some(here) = here {
+            self.fly(here);
+        }
+    }
+
     fn overlay(&self, track: &Arc<Track>) -> Rc<Overlay> {
         let mut drawn = self.overlay.borrow_mut();
         match &*drawn {
@@ -451,7 +460,7 @@ pub fn map(p: &'static Palette, m: &Map, v: &View, o: Options, get: Get, on: fn(
     if m.cam.size == [0.0; 2] {
         return view;
     }
-    view.child(world_view(p, m, v, get, on)).child(search_box(p, m, o.search, get)).child(buttons(p, m, around, get)).child(
+    view.child(world_view(p, m, v, get, on)).child(search_box(p, m, o.search, get)).child(buttons(p, m, o, around, get)).child(
         text(m.layer.attribution())
             .font(theme::tab())
             .color(p.map.attribution_fg)
@@ -555,11 +564,17 @@ fn handles(p: &'static Palette, m: &Map, v: &View, get: Get, on: fn(&mut State, 
 fn find_me(s: &mut State, get: Get) {
     let here = s.recorder.locate();
     get(s).note = Some(Note::Finding);
-    bg::run(here, move |s, here| {
+    ask(s, get, here, Map::located);
+}
+
+/// Hands `reply` to the map that asked, unless it's gone or asked for something else since.
+fn ask<T: Send + 'static>(s: &mut State, get: Get, reply: impl Future<Output = T> + Send + 'static, done: fn(&mut Map, T)) {
+    let wanted = Arc::new(());
+    get(s).wanted = wanted.clone();
+    bg::run(reply, move |s, reply| {
         let m = get(s);
-        m.note = here.is_none().then_some(Note::Lost);
-        if let Some(here) = here {
-            m.fly(here);
+        if Arc::ptr_eq(&m.wanted, &wanted) {
+            done(m, reply);
         }
     });
 }
@@ -579,7 +594,7 @@ fn search_box(p: &Palette, m: &Map, search: bool, get: Get) -> El {
             if !query.is_empty() {
                 tx.blur();
                 get(s).note = None;
-                bg::run(places(query), move |s, reply| get(s).found(reply));
+                ask(s, get, places(query), Map::found);
             }
         })
         .fill(p.bg)
@@ -616,7 +631,7 @@ fn search_box(p: &Palette, m: &Map, search: bool, get: Get) -> El {
     col().gap(4.0).pin(Some(12.0), Some(12.0), Some(12.0), None).children(search.then_some(input)).children(note).children(list)
 }
 
-fn buttons(p: &Palette, m: &Map, around: Option<[World; 2]>, get: Get) -> El {
+fn buttons(p: &Palette, m: &Map, o: Options, around: Option<[World; 2]>, get: Get) -> El {
     let button = |label: String| {
         let words = text(label.clone()).font(theme::text_style(14.4, 600.0)).color(p.on_accent);
         float(p, el()).fill(p.accent).center().min_h(TOUCH).px(14.0).role("button").label(label).press_scale(0.97).child(words)
@@ -630,6 +645,16 @@ fn buttons(p: &Palette, m: &Map, around: Option<[World; 2]>, get: Get) -> El {
         .gap(SMALL_GAP)
         .flex_wrap()
         .pin(Some(12.0), None, Some(12.0), Some(24.0))
+        // A search box at the top evens them out.
+        .on_layout_tx(move |s: &mut State, [_, _, _, h], _| {
+            let (m, covered) = (get(s), if o.search { 0.0 } else { h + 24.0 });
+            if std::mem::replace(&mut m.cam.covered, covered) != covered {
+                if !m.panned && m.drive.borrow().dot.is_none() {
+                    m.fit(None);
+                }
+                m.place();
+            }
+        })
         .child(button(layer).on_press(move |s: &mut State| {
             let m = get(s);
             m.layer = m.layer.other();
