@@ -56,42 +56,50 @@ pub struct CardColors {
     pub outline: Color,
 }
 
+// A colour with more than one use is named here, once.
+/// The brand. The share card and the map follow it too.
+const ACCENT: Color = rgb(0xea580c);
+const RED: Color = rgb(0xdc2626);
+const WHITE: Color = rgb(0xffffff);
+const BLACK: Color = rgb(0x000000);
+/// The light background, and text on dark.
+const PAPER: Color = rgb(0xfafaf9);
+/// Text on light.
+const INK: Color = rgb(0x1c1917);
+/// Secondary text, and borders and fills, on dark.
+const DIM: Color = rgb(0xa8a29e);
+const DARK_LINE: Color = rgb(0x292524);
+
 const MAP: MapColors = MapColors {
-    faint: rgba(0xffffff, 0.5),
-    light: rgb(0xffffff),
-    dark: rgb(0x1c1917),
-    midpoint: rgba(0xffffff, 0.53),
-    halo: rgba(0x000000, 0.4),
-    attribution_bg: rgba(0xffffff, 0.8),
+    faint: fade(WHITE, 0.5),
+    light: WHITE,
+    dark: INK,
+    midpoint: fade(WHITE, 0.53),
+    halo: fade(BLACK, 0.4),
+    attribution_bg: fade(WHITE, 0.8),
     attribution_fg: rgb(0x333333),
 };
 
-const CARD: CardColors = CardColors {
-    bg: rgb(0x111317),
-    pill: rgb(0x292524),
-    muted: rgb(0xa8a29e),
-    fg: rgb(0xfafaf9),
-    accent: rgb(0xea580c),
-    outline: rgba(0xfafaf9, 0.12),
-};
+const CARD: CardColors =
+    CardColors { bg: rgb(0x111317), pill: DARK_LINE, muted: DIM, fg: PAPER, accent: ACCENT, outline: fade(PAPER, 0.12) };
 
 pub const LIGHT: Palette = Palette {
-    bg: rgb(0xfafaf9),
-    fg: rgb(0x1c1917),
+    bg: PAPER,
+    fg: INK,
     muted: rgb(0x78716c),
     line: rgb(0xe7e5e4),
-    accent: rgb(0xea580c),
-    on_accent: rgb(0xffffff),
-    stop: rgb(0xdc2626),
+    accent: ACCENT,
+    on_accent: WHITE,
+    stop: RED,
     ahead: rgb(0x16a34a),
-    behind: rgb(0xdc2626),
+    behind: RED,
     sectors: [rgb(0x2563eb), rgb(0x0891b2), rgb(0x4f46e5), rgb(0x64748b)],
-    shadow: rgba(0x000000, 0.2),
+    shadow: fade(BLACK, 0.2),
     map: MAP,
     card: CARD,
 };
 
-pub const DARK: Palette = Palette { bg: rgb(0x0c0a09), fg: rgb(0xfafaf9), muted: rgb(0xa8a29e), line: rgb(0x292524), ..LIGHT };
+pub const DARK: Palette = Palette { bg: rgb(0x0c0a09), fg: PAPER, muted: DIM, line: DARK_LINE, ..LIGHT };
 
 /// No colour.
 pub const CLEAR: Color = Color::TRANSPARENT;
@@ -107,11 +115,12 @@ pub fn theme(s: &State, cx: &Cx<State>) -> &'static Palette {
 
 /// `0xRRGGBB` as Rune's linear colour, usable in a `const`.
 const fn rgb(hex: u32) -> Color {
-    rgba(hex, 1.0)
+    Color { r: linear(hex >> 16), g: linear(hex >> 8), b: linear(hex), a: 1.0 }
 }
 
-const fn rgba(hex: u32, a: f32) -> Color {
-    Color { r: linear(hex >> 16), g: linear(hex >> 8), b: linear(hex), a }
+/// `color` at opacity `a`: `Color::alpha`, usable in a `const`.
+const fn fade(color: Color, a: f32) -> Color {
+    Color { a, ..color }
 }
 
 /// The sRGB decode of `Color::srgb`, which isn't `const`.
@@ -225,6 +234,15 @@ mod tests {
         }
         assert_eq!(DARK.accent.hex(), "#ea580cff");
         assert_eq!(LIGHT.bg.hex(), "#fafaf9ff");
+    }
+
+    /// No colour is written twice, so changing one is changing one line.
+    #[test]
+    fn each_colour_is_written_once() {
+        let src = include_str!("theme.rs").split("#[cfg(test)]").next().unwrap();
+        let mut hexes: Vec<_> = src.match_indices("rgb(0x").map(|(i, m)| &src[i + m.len()..][..6]).collect();
+        hexes.sort();
+        assert!(hexes.is_sorted_by(|a, b| a < b), "{hexes:?}");
     }
 
     /// Colours are only named here.
