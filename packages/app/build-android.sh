@@ -38,4 +38,6 @@ if [[ $profile == app-release ]]; then
 fi
 rune=$(cargo metadata --format-version 1 | jq -r '.packages[] | select(.name == "rune").manifest_path')
 android/gradlew -q -p android "-PjniLibs=$root/target/android/jniLibs" "-PruneHost=$(dirname "$rune")/android/src/main/java" $task
-echo "$root/target/android/gradle/outputs/$out"
+out=$root/target/android/gradle/outputs/$out named=${out%/*}/traced.${out##*.} # the site links to a release's traced.apk
+ln -f "$out" "$named"
+echo "$named"
