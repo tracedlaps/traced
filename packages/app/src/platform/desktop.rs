@@ -10,13 +10,12 @@ use traced_core::{
 };
 
 use super::PickedFile;
+use crate::map::tiles::USER_AGENT;
 
 /// `fetch`'s error when the network is unreachable.
 pub const OFFLINE: &str = "offline";
 /// Whether there's a share sheet.
 pub const CAN_SHARE: bool = false;
-/// Sent with every request, as the services' usage policies ask.
-const USER_AGENT: &str = concat!("Traced/", env!("CARGO_PKG_VERSION"), " (+https://tracedlaps.com)");
 
 /// The user's data, `~/.local/share/traced`.
 pub fn data_dir() -> Option<PathBuf> {

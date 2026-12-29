@@ -28,7 +28,7 @@ Differs from `00-shared.md`: `map` also takes the palette and the view's `trace`
 `View`. `s.recorder.locate()` is "my location".
 
 The map keeps its drags from a parent with `claims_drag_axis(true)` and `touch_drag_axis(true)`, as Core's shell has, and from a scrolling
-page: tested under such a parent of its own, not under the shell. Don't use `on_edge_drag` over it.
+page: tested in `saved_results.rs` and `shell.rs`. Don't use `on_edge_drag` over it.
 
 Without `search`, "Finding your location…" and "not found" show in the box's place. The old map hid them with the box.
 
@@ -48,11 +48,12 @@ Without `search`, "Finding your location…" and "not found" show in the box's p
 
 ## Checks
 
-`cargo test -p app map::`. By hand, `cargo test -p app map::tests::<name> -- --ignored --nocapture`: `snaps` (scenes to
+`cargo test -p app map::`. By hand, `cargo test -p app map::tests::<name> -- --ignored --nocapture`: `snaps` (to
 `target/snaps/map-*.png`), `real_services` (Esri, OSM, Nominatim), `frame_times` (add `--profile app-release`).
-The scenes live in `map/tests.rs` because `State` has no map yet; the screens that show one bring their own.
+`snaps` has what the screens' own scenes don't show. The tests drive the editor's map and Live's.
 
-CPU per frame, app-release, on a desktop with other builds running (240 frames each, 12 000-point path). Not measured on a phone:
+CPU per frame, app-release, on a desktop with other builds running (240 frames each, 12 000-point path). Not measured on a phone.
+From before `frame_times` ran in the whole editor, so without its sheet:
 
 | | 40 waypoints, median / 99% / worst ms | 300 waypoints |
 |---|---|---|

@@ -22,13 +22,13 @@ use crate::{
 
 pub struct Ui {
     /// Its name is in `name` until it's saved.
-    draft: Draft,
+    pub draft: Draft,
     /// As it was opened, to tell whether its gates moved.
     original: Option<TrackBuilder>,
     /// Earlier drafts, for undo; the name and tags aren't undone.
     history: Vec<Draft>,
     mode: Mode,
-    selected: Option<usize>,
+    pub selected: Option<usize>,
     built: Result<Arc<Track>, TrackBuildError>,
     /// `built`, or while a placement is what fails, the track with gates on its ends only.
     drawn: Option<Arc<Track>>,

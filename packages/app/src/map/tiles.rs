@@ -16,6 +16,9 @@ use rune::{
 use super::camera::MAX_ZOOM;
 use crate::{bg, platform, theme};
 
+/// Sent with every request, as the services' usage policies ask.
+pub const USER_AGENT: &str = concat!("Traced/", env!("CARGO_PKG_VERSION"), " (+https://tracedlaps.com)");
+
 /// Zoom level, column, row.
 pub type Tile = (u32, u32, u32);
 
@@ -135,7 +138,7 @@ fn disk(dir: &Path, bytes: u64) -> Option<PersistentCache> {
 pub fn http(_: Layer, url: &str, on_disk: ConditionalRequest) -> Result<FetchResponse, ImageError> {
     static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
         let config = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(20)));
-        config.user_agent(concat!("Traced/", env!("CARGO_PKG_VERSION"), " (+https://tracedlaps.com)")).build().into()
+        config.user_agent(USER_AGENT).build().into()
     });
     let mut get = AGENT.get(url);
     for (name, value) in [("If-None-Match", on_disk.etag), ("If-Modified-Since", on_disk.last_modified)] {

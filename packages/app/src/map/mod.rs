@@ -9,7 +9,7 @@ mod overlay;
 mod search;
 #[cfg(test)]
 mod tests;
-mod tiles;
+pub mod tiles;
 
 use std::{
     cell::{Cell, RefCell},
