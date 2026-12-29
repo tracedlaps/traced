@@ -4,11 +4,10 @@
 
 - **Nothing on a real phone**: OnePlus/OPPO background killing, satellite count (the emulator reports 0), real GPS rate, `strict: true` in `check`.
 - The seam was driven by a throwaway probe screen, not by Core's recorder or the real screens, which weren't merged yet.
-- In a release build only launch, `register` and `take_incoming` ran; the rest was exercised in debug builds (same Kotlin, nothing minified).
-- The arm64 APK and AAB were built and inspected, never run: the emulator is x86_64.
-- The upgrade was tried debug over debug. For releases, only the certificate and `versionCode` were compared with the published v0.9.0.
+- In a release build only launch, `register`, `take_incoming`, Back and reopening ran; the rest was exercised in debug builds (same Kotlin, nothing minified).
+- The arm64 APK ran only through the emulator's translation, and the AAB not at all.
 - `install_update` was followed up to Android's "unknown apps" question, not through an install.
-- Themed (monochrome) icon and text size weren't looked at. `min 26` devices weren't tried: the only image is Android 17 (API 37).
+- Text size: only that the screen and its input survive a change. `min 26` devices weren't tried: the only image is Android 17 (API 37).
 
 ## Shape
 
@@ -21,6 +20,10 @@
 - `tracing` goes to logcat, tag `Rune`, from INFO up.
 - Versions come from `packages/app/Cargo.toml`. Gradle signs, strips, and puts the symbols in the AAB, where Play finds them.
 - GitHub APKs compress the library (20 MB instead of 37); debug APKs and AABs store it, 16 KB aligned.
+- `enableOnBackInvokedCallback="false"`: at the pinned revision Rune registers Android 13's back callback only for a focused field, a modal,
+  `on_escape` or `on_back_gesture`, not for `on_key`. Without the attribute Android handled Back itself: it left the app from any screen, and
+  finished the activity (state lost, same process) unless the launcher's icon had started it. Android calls the opt-out temporary; if a later
+  target drops it, `App::on_back_gesture(|_, _, _| false)` in `lib.rs` should do the same (read, not tried).
 - `platform/mod.rs` gained only tests: `wire.rs`'s, and the launch window's background against `theme.rs`.
 - Dependencies added for Android: `async-stream`, `tracing-subscriber`.
 
@@ -46,12 +49,13 @@
 
 | Row | State | Shown |
 |---|---|---|
-| D1 | done | Dioxus debug build with a recording and settings, Rune build over it: every table identical, permissions kept, the icon pinned before opens it. Release: same certificate as the published APK, `versionCode` 900 |
+| D1 | done | Dioxus debug build with a recording and settings, Rune build over it: every table identical, permissions kept, the icon pinned before opens it. Published v0.9.0 (arm64, translated) with a recording and settings, signed release over it: the same |
 | D2 | done | dialogs above; `REQUEST_INSTALL_PACKAGES` in the github APK, not in the AAB |
-| D3 | partial | icon, name, launch window `#fafaf9`/`#0c0a09` seen; monochrome not looked at |
+| D3 | done | icon, monochrome icon (home screen, Icons > Minimal), name, launch window `#fafaf9`/`#0c0a09` |
 | D4 | done | see `take_incoming` |
 | D5 | done | debug APK, signed release APK, signed AAB (`bundletool validate`), min 26, target 36, `zipalign -P 16`, ELF segments 0x4000 |
-| A4 | partial | back from the first screen leaves the app running in the background |
+| A4 | done | key and edge gesture: one screen back each, then to the background without finishing; reopened by icon and `am start`, same state. Debug and release |
+| A10 | done, but for a recording with the real screens | rotation, dark mode, font scale, app language, Home: same screen, typed text and focus (temporary field on History) |
 
 | arm64 release | Rune | Dioxus 0.9.0 |
 |---|---|---|
@@ -68,6 +72,7 @@ Debug APK (x86_64): 105 MB. Cold start of the stub app in release on the emulato
   `Tx::set_color_scheme` when the theme is chosen, and at start.
 - Core's assumptions hold: `DeviceGps`, `DeviceImu` and `Background` are stateless (`Send + Sync`), one plugin per process behind them; only `request_*`
   and streams' starts wait (up to 60 s, and 5 s). After the task is removed, `start` runs again in the same process, on the same UI thread.
+- Back closes the keyboard, then takes the focus from the field, and only then goes back a screen.
 - While the app is in the background no frames run, so nor do `poll` and `bg::run`'s `done`.
 - `request_permission` says Blocked also when the dialog is dismissed without an answer, as in the old app (from reading; not tried).
 
@@ -96,7 +101,11 @@ $adb shell settings put system user_rotation 1            # with accelerometer_r
 $adb shell settings put secure font_weight_adjustment 300 # recreates the activity
 $adb shell am stack remove <task id>                      # swiped from recents
 $adb shell run-as com.tracedlaps.app kill -9 <pid>        # killed mid-recording
+$adb logcat -b events -d | grep -E 'wm_(create|finish|destroy)_activity'     # was the activity finished, or only moved back
 $adb emu kill
 ```
+
+The image also runs arm64 APKs. A release's store can't be read (`run-as`); a scratch build with `isDebuggable = true` and the same signature,
+installed over it, can. Delete it afterwards.
 
 `-gpu host` was the first mode tried and draws; the others weren't needed. After `Always` in "Open with", clear the defaults.

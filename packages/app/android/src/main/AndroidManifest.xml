@@ -16,10 +16,13 @@
         android:supportsRtl="true"
         android:theme="@style/AppTheme">
         <!-- singleTask so another app's VIEW/SEND reaches the running activity through onNewIntent
-             instead of starting a second one in the sender's task. -->
+             instead of starting a second one in the sender's task.
+             Rune takes the newer back callback only for overlays and focused fields, not for
+             `on_key`: without it every Back reaches the app. -->
         <activity
             android:name=".MainActivity"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|uiMode|keyboard|keyboardHidden|navigation|density|fontScale|locale|layoutDirection"
+            android:enableOnBackInvokedCallback="false"
             android:exported="true"
             android:launchMode="singleTask"
             android:windowSoftInputMode="adjustNothing">
