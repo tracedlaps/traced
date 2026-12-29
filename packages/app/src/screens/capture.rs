@@ -199,7 +199,6 @@ mod tests {
 
     /// In the same frame: there may be no other until the next fix.
     #[test]
-    #[ignore = "until `poll` in lib.rs reads the recorder before the maps"]
     fn the_map_has_each_fix_at_once() {
         let mut rt = test::app();
         rt.state.show(Route::RecordTrack);

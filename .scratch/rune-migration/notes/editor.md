@@ -14,21 +14,8 @@ m.draw(path)                // `Map`: the path driven so far, without fitting it
                             // again with each fix, so it isn't only added to
 ```
 
-## Lines outside these files
-
-```rust
-// lib.rs's `poll`: the recorder first, so the maps are told of this frame's fix and not the last one's.
-let changed = s.recorder.poll(s.units);
-screens::live::poll(s);
-let moved = map::poll(s, now, tx);
-changed || arrived || moved
-
-// widgets/mod.rs: `pub fn face`, its label ending in `.align(Align::Center).shrink()`, so that words wrap inside a narrow button.
-// Then editor.rs's `button` is `widgets::face(p, kind, label, theme::choice(), SMALL_GAP)`: 16 px, as `.sheet button`.
-```
-
-Until then a capture's map is one fix late (`capture::tests::the_map_has_each_fix_at_once` is ignored until that line is in), the sheet's
-buttons are in 17.6 px, and "Apagar ponto" leaves its button at 360 points. All three were tried on a copy of `rune-core` with these files.
+`lib.rs`'s `poll` reads the recorder before the maps, so a capture's map has each fix in the same frame
+(`capture::tests::the_map_has_each_fix_at_once`).
 
 ## How it works
 
@@ -70,6 +57,6 @@ cargo test -p app editor::tests::snaps -- --ignored   # the sheet's end, and the
 | Row | State |
 |---|---|
 | M4 to M9 | done |
-| M10 | done, but for the one-fix delay above; try again and Open settings only pressed or shown headless |
+| M10 | done; try again and Open settings only pressed or shown headless |
 | M11 | the capture's map here; a replay's is on Live; History's belongs to Reports |
 | A8 | the editor's part done: pending until the Editor tab shows, cold or running; not tried on a device with the real screens |
