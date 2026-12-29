@@ -127,6 +127,30 @@ The launcher icon (`assets/icon.svg`, Android's icon layers) has its own copies.
 - `rune::Gradient` is the element's; a canvas takes `rune::ShapeGradient`.
 - In zsh, `ls` is an alias that can hang when piped in a background job; use `/usr/bin/ls`.
 
+## The lag on Tracks
+
+Rune draws an opaque stroke segment by segment, but works a translucent one out as triangles, on the UI thread, from every
+point each time it's painted. Sectors are translucent, and a swipe fades everything. So `Drawing` keeps lines no finer than
+they're seen (0.1 m, thumbnails 0.1 pt), and a thumbnail is an `El::cache`.
+
+`cargo test --release -p app frames -- --ignored --nocapture`, on the desktop: 12 tracks of up to 5,000 points, 60
+recordings. The worst frame, and how many took over 1 ms:
+
+| | before | after |
+|---|---|---|
+| tap on Tracks | 1,016 ms the first time, 973 again | 33 ms, 8 |
+| tap from Tracks to Speed | 973 ms | 4 ms |
+| swipe to Tracks | 1,047 ms | 5 ms (1 frame) |
+| swipe from Tracks to History | 973 ms | 1 ms (1 frame) |
+| Live, following (median) | 66 ms | 0.4 ms |
+| Live, whole track (median) | 1.5 ms | 0.3 ms |
+| a report | 154 ms | 7 ms |
+| Share | 4 ms | 3 ms |
+| instances on Tracks | 73,141 | 418 |
+
+Simplifying alone left 11 to 22 frames of 2 to 4 ms in each swipe; the cache takes them away. With 40 tracks only the view
+grew, from 0.7 ms to 1.8: the cards out of sight aren't painted, so they aren't virtual.
+
 ## Parity rows
 
 | Row | State | What's left |
