@@ -61,7 +61,10 @@ class GpsPlugin {
             }
         }
 
-    fun checkPermissions(): String = ok(JSONObject().put("granted", hasPermission()))
+    /** What the last request found: Android can't be asked whether it would show the dialog. */
+    @Volatile private var blocked = false
+
+    fun checkPermissions(): String = ok(JSONObject().put("granted", hasPermission()).put("blocked", blocked))
 
     /** Fires the dialog and waits (≤60 s) for the user's answer. Never call on the UI thread. */
     fun requestPermissions(): String {
@@ -74,8 +77,8 @@ class GpsPlugin {
             pendingResult = null
         }
         // Denied with no rationale to show: Android won't show the dialog again, only Settings can grant it.
-        val blocked = !hasPermission() && !activity.shouldShowRequestPermissionRationale(Manifest.permission.ACCESS_FINE_LOCATION)
-        return ok(JSONObject().put("granted", hasPermission()).put("blocked", blocked))
+        blocked = !hasPermission() && !activity.shouldShowRequestPermissionRationale(Manifest.permission.ACCESS_FINE_LOCATION)
+        return checkPermissions()
     }
 
     /** Opens this app's page in the system Settings, where a blocked permission can be granted. */
