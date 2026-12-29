@@ -32,7 +32,7 @@ pub struct Ui {
     built: Result<Arc<Track>, TrackBuildError>,
     /// `built`, or while a placement is what fails, the track with gates on its ends only.
     drawn: Option<Arc<Track>>,
-    name: TextEdit,
+    pub name: TextEdit,
     tag: TextEdit,
     pub map: Map,
     error: Option<fn() -> String>,

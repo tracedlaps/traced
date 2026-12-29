@@ -17,7 +17,9 @@ use std::{
     sync::Arc,
 };
 
-use rune::{Drag, El, EnterKeyHint, Live, LiveRev, Phase, ScreenScale, TextEdit, Tx, canvas, canvas_with_live, col, el, row, text};
+use rune::{
+    Drag, El, EnterKeyHint, Live, LiveRev, Phase, ScreenScale, ScrollSpec, TextEdit, Tx, canvas, canvas_with_live, col, el, row, text,
+};
 use traced_core::track::{Track, Waypoint};
 
 pub use self::search::street_at;
@@ -71,6 +73,10 @@ pub struct Map {
     fixed: f64,
     /// Whether the user panned away from the dot.
     panned: bool,
+    /// Whether the user did anything on it.
+    touched: bool,
+    /// How far what's at the top and at the bottom reaches in.
+    reach: [f32; 2],
     query: TextEdit,
     places: Vec<Place>,
     note: Option<Note>,
@@ -259,6 +265,7 @@ impl Map {
 
     /// `place`, from a handler: the view is only rebuilt if needed.
     fn moved(&mut self, tx: &mut Tx) {
+        self.touched = true;
         if !self.place() {
             tx.live_only();
         }
@@ -397,6 +404,14 @@ impl Map {
         };
     }
 
+    /// Where a map with nothing to fit opens, unless it's in use by now.
+    fn opened(&mut self, here: Option<Waypoint>) {
+        match self.touched {
+            true => self.note = None,
+            false => self.located(here),
+        }
+    }
+
     fn located(&mut self, here: Option<Waypoint>) {
         self.note = here.is_none().then_some(Note::Lost);
         if let Some(here) = here {
@@ -431,7 +446,7 @@ pub fn map(p: &'static Palette, m: &Map, v: &View, o: Options, get: Get, on: fn(
             m.cam.size = [w, h];
             m.place();
             if opened && !m.fit(around) && o.locate {
-                find_me(s, get);
+                find_me(s, get, Map::opened);
             }
         })
         .touch_drags_at_once()
@@ -561,10 +576,10 @@ fn handles(p: &'static Palette, m: &Map, v: &View, get: Get, on: fn(&mut State, 
     middles.chain(points).collect()
 }
 
-fn find_me(s: &mut State, get: Get) {
+fn find_me(s: &mut State, get: Get, done: fn(&mut Map, Option<Waypoint>)) {
     let here = s.recorder.locate();
     get(s).note = Some(Note::Finding);
-    ask(s, get, here, Map::located);
+    ask(s, get, here, done);
 }
 
 /// Hands `reply` to the map that asked, unless it's gone or asked for something else since.
@@ -600,6 +615,7 @@ fn search_box(p: &Palette, m: &Map, search: bool, get: Get) -> El {
         .fill(p.bg)
         .border(0.0, CLEAR)
         .padding(12.0)
+        .shrink_by(0.0)
         .shadow(2.0, 8.0, p.shadow);
     let note = m.note.as_ref().map(|n| {
         float(p, col())
@@ -627,8 +643,16 @@ fn search_box(p: &Palette, m: &Map, search: bool, get: Get) -> El {
             })
     });
     let rows = places.enumerate().flat_map(|(i, row)| (i > 0).then(|| widgets::rule(p)).into_iter().chain([row]));
-    let list = (!m.places.is_empty()).then(|| float(p, col()).key("places").clip_rounded(RADIUS).children(rows));
-    col().gap(4.0).pin(Some(12.0), Some(12.0), Some(12.0), None).children(search.then_some(input)).children(note).children(list)
+    let list = float(p, col()).key("places").min_h(0.0).shrink().scroll(ScrollSpec::default()).clip_rounded(RADIUS).children(rows);
+    let list = (!m.places.is_empty()).then_some(list);
+    col()
+        .gap(4.0)
+        .pin(Some(12.0), Some(12.0), Some(12.0), None)
+        .max_h(m.cam.size[1] - 36.0)
+        .on_layout_tx(move |s: &mut State, [_, _, _, h], _| get(s).reach[0] = h + 12.0)
+        .children(search.then_some(input))
+        .children(note)
+        .children(list)
 }
 
 fn buttons(p: &Palette, m: &Map, o: Options, around: Option<[World; 2]>, get: Get) -> El {
@@ -641,13 +665,18 @@ fn buttons(p: &Palette, m: &Map, o: Options, around: Option<[World; 2]>, get: Ge
         Layer::Streets => t!("layer-satellite"),
     };
     let fit = around.is_some() || !m.drive.borrow().path.is_empty();
-    row()
+    let buttons = row();
+    // Where there's no room for both, what's at the top stays.
+    let buttons = if m.reach[0] + m.reach[1] > m.cam.size[1] { buttons.opacity(0.0).inert() } else { buttons };
+    buttons
         .gap(SMALL_GAP)
         .flex_wrap()
         .pin(Some(12.0), None, Some(12.0), Some(24.0))
         // A search box at the top evens them out.
         .on_layout_tx(move |s: &mut State, [_, _, _, h], _| {
-            let (m, covered) = (get(s), if o.search { 0.0 } else { h + 24.0 });
+            let m = get(s);
+            m.reach[1] = h + 24.0;
+            let covered = if o.search { 0.0 } else { m.reach[1] };
             if std::mem::replace(&mut m.cam.covered, covered) != covered {
                 if !m.panned && m.drive.borrow().dot.is_none() {
                     m.fit(None);
@@ -661,6 +690,6 @@ fn buttons(p: &Palette, m: &Map, o: Options, around: Option<[World; 2]>, get: Ge
             m.lay_out();
             m.place();
         }))
-        .child(button(t!("my-location")).on_press(move |s: &mut State| find_me(s, get)))
+        .child(button(t!("my-location")).on_press(move |s: &mut State| find_me(s, get, Map::located)))
         .children(fit.then(|| button(t!("fit-track")).on_press(move |s: &mut State| _ = get(s).fit(around))))
 }
