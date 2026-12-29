@@ -72,7 +72,8 @@ fn setup(s: &mut State, waker: Waker) {
 
 /// Before each frame: whether anything came in that the view must be rebuilt for.
 fn poll(s: &mut State, _now: f64, _tx: &mut Tx) -> bool {
-    bg::drain(s)
+    let arrived = bg::drain(s);
+    s.recorder.poll(s.units) || arrived
 }
 
 /// Android's back arrives as Escape; unhandled, the app goes to the background.

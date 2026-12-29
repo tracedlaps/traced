@@ -4,7 +4,7 @@ use std::{
     error::Error,
     fs,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{Arc, LazyLock, Mutex},
 };
 
 use chrono::{DateTime, Utc};
@@ -30,12 +30,16 @@ pub struct Storage(Option<Arc<Mutex<Store>>>);
 
 impl Storage {
     /// The app's own store, `traced.db` in the platform's data dir. Never for tests or scenes.
+    /// Opened once: a second `State` in the process mustn't `recover` a recording still running.
     pub fn open() -> Self {
-        let dir = platform::data_dir().ok_or("no data dir".into());
-        Self::handle(dir.and_then(|dir| {
-            fs::create_dir_all(&dir)?;
-            Self::seeded(&dir.join("traced.db"))
-        }))
+        static STORE: LazyLock<Storage> = LazyLock::new(|| {
+            let dir = platform::data_dir().ok_or("no data dir".into());
+            Storage::handle(dir.and_then(|dir| {
+                fs::create_dir_all(&dir)?;
+                Storage::seeded(&dir.join("traced.db"))
+            }))
+        });
+        STORE.clone()
     }
 
     /// A store of its own, gone when dropped, holding the presets.

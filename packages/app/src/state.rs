@@ -72,6 +72,13 @@ impl Nav {
         *self.0.last_mut().expect("never empty") = r;
     }
 
+    /// `r` in place of every `Live`, which has nothing left to show.
+    fn leave_live(&mut self, r: Route) {
+        self.0.retain(|&was| was != Route::Live);
+        self.0.push(r);
+        self.0.dedup();
+    }
+
     /// Whether there was somewhere to go back to.
     pub fn back(&mut self) -> bool {
         (self.0.len() > 1).then(|| self.0.pop()).is_some()
@@ -130,7 +137,7 @@ impl State {
             recordings: Vec::new(),
             storage,
             nav: Nav::default(),
-            recorder: Recorder::default(),
+            recorder: Recorder::new(),
             releases: None,
             incoming: None,
             gallery: None,
@@ -154,6 +161,10 @@ impl State {
             onboarding: Default::default(),
         };
         s.reload();
+        s.leave_capture();
+        if s.recorder.run.is_some() {
+            s.push(Route::Live);
+        }
         s
     }
 
@@ -177,6 +188,7 @@ impl State {
 
     /// Back in front: whatever may have changed meanwhile.
     pub fn resume(&mut self) {
+        self.recorder.resume();
         if let Some(file) = platform::take_incoming() {
             self.incoming = Some(file);
             self.push(Route::Import);
@@ -214,6 +226,11 @@ impl State {
         self.enter();
     }
 
+    pub fn leave_live(&mut self, r: Route) {
+        self.nav.leave_live(r);
+        self.enter();
+    }
+
     /// Whether it went anywhere: `false` on the first screen.
     pub fn back(&mut self) -> bool {
         let went = self.nav.back();
@@ -232,6 +249,8 @@ impl State {
 
     /// A screen starts afresh each time it's entered.
     fn enter(&mut self) {
+        self.recorder.refused = None;
+        self.leave_capture();
         match *self.route() {
             Route::History => self.history = Default::default(),
             Route::SavedResults(_) => {

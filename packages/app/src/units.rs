@@ -1,5 +1,7 @@
 //! SI values as the user reads them.
 
+use chrono::TimeDelta;
+
 use crate::prefs::choice;
 
 choice!(Units { Metric = "metric", Imperial = "imperial" } "units" in units);
@@ -47,9 +49,26 @@ impl Units {
     }
 }
 
+/// `m:ss.t`, cut off rather than rounded.
+pub fn lap_time(secs: f64) -> String {
+    let tenths = (secs.max(0.0) * 10.0) as u64;
+    format!("{}:{:02}.{}", tenths / 600, tenths / 10 % 60, tenths % 10)
+}
+
+/// Signed seconds against the best; negative is ahead.
+pub fn delta(d: TimeDelta) -> String {
+    format!("{:+.2}", d.as_seconds_f64())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn times() {
+        assert_eq!(lap_time(83.49), "1:23.4");
+        assert_eq!(delta(TimeDelta::milliseconds(-420)), "-0.42");
+    }
 
     #[test]
     fn converts_from_si() {
