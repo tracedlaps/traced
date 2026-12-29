@@ -3,12 +3,10 @@
 ## Not verified
 
 - **Nothing on a real phone**: OnePlus/OPPO background killing, satellite count (the emulator reports 0), real GPS rate, `strict: true` in `check`.
-- The seam was driven by a throwaway probe screen, not by Core's recorder or the real screens, which weren't merged yet.
-- In a release build only launch, `register`, `take_incoming`, Back and reopening ran; the rest was exercised in debug builds (same Kotlin, nothing minified).
-- The arm64 APK ran only through the emulator's translation, and the AAB not at all.
+- The arm64 APK ran only through the emulator's translation; the AAB was built and its signature checked, not installed.
 - `install_update` was followed up to Android's "unknown apps" question, not through an install.
 - The service's on/off race was shown on API 37 only; for API 26 to 36, AOSP's source reads the same.
-- Text size: only that the screen and its input survive a change. `min 26` devices weren't tried: the only image is Android 17 (API 37).
+- `min 26` devices weren't tried: the only image is Android 17 (API 37).
 
 ## Shape
 
@@ -76,6 +74,46 @@ The recording is journalled all along and kept: finished, or marked interrupted 
 promise of fixes, so it can have a gap, which nothing on screen tells. Checked again with the fix: 32 s with the screen off (63 fixes), `kill -9` while recording (service
 gone, "Your last recording was cut short" on the next launch).
 
+## Stop deadlocked Android's location service
+
+`GpsPlugin.stop` removed the location updates, then unregistered the satellite callback. The first turns the GPS off on a thread of Android's
+own, which reports a status and waits for the listeners' lock; the second holds that lock and waits for the GPS driver. Both waited for good:
+the recorder never got to save, and three minutes later Android's watchdog restarted the system. Now the callback goes first.
+
+The plugin's own `start` and `stop` in a loop, 150 to 900 ms apart (temporary code), x86_64 emulator, API 37. A hang is `dumpsys location` not
+answering; the first two were checked against the watchdog's stacks.
+
+| Source | Play Services | Order | Hangs in tries, idle | under load |
+|---|---|---|---|---|
+| LocationManager | off | old | 5 in 9 | 5 in 53 |
+| LocationManager | off | new | 0 in 300 | 0 in 200 |
+| LocationManager | on | old | 0 in 200, and 0 in 103 through Start and Stop | 0 in 150 |
+| Fused | on | old | 0 in 500 | 0 in 300 |
+| Fused | on | new | 0 in 500 | not run |
+| Published v0.9.0, its own Start and Stop | off | old | 4 in 4 | not run |
+| the same | on | old | 0 in 60 | not run |
+
+With Play Services on neither order hung, so those rows only show that the new one does no harm there. Not covered: a real phone's GPS driver
+(the emulator's may be the one that waits), and any Android version but this image.
+
+Saving doesn't wait for the plugin's `stop` any more: `Stop` in `gps.rs` calls it on a thread of its own, holding `SESSION` until it's done. With
+20 s of delay put into `stop`, Results showed and the row had its end within a second; a new start waited as "No GPS fix" with a working Stop, then
+began by itself. If `stop` never returned, every later start would stay there until the app is restarted. `imu.rs` still waits: nothing showed its stop blocking.
+
+## Frame times
+
+Release builds on the same emulator, which only shows gross problems. Frames of 26-49 / 50-199 ms, in a run of each.
+
+| | Rune | Dioxus |
+|---|---|---|
+| Replay on Live | 60 fps, p99 25 ms, CPU 16-19 %, 150 MB | 60 fps, p99 18 ms, CPU 31-36 %, 208-221 MB |
+| Panning the map | p99 33 ms, 5-13 / 0, CPU 10-15 %, 119 MB | p99 19 ms, 2-3 / 0-1, CPU 15-21 %, 230 MB |
+| Zooming across levels | p99 20-33 ms, 1-5 / 0-2, CPU 20 %, 146 MB | p99 86-118 ms, 45-57 / 99-109, CPU 93-114 %, 250 MB |
+| Cold start | 315-396 ms | 485-511 ms |
+
+Not quite alike: Live's map is smaller in the Dioxus app. An hour's recording (18,000 fixes, 180,000 samples, 64 laps) opens at once, and
+replays at 10x and re-times without a visible stall.
+
 ## "Approximate" and blocked location
 
 - Fixed: the app never showed "blocked" nor Open settings, also after a plain "Don't allow" twice, a dead end. `Recorder::resume` reads
@@ -92,7 +130,7 @@ gone, "Your last recording was cut short" on the next launch).
 | D4 | done | see `take_incoming` |
 | D5 | done | debug APK, signed release APK, signed AAB (`bundletool validate`), min 26, target 36, `zipalign -P 16`, ELF segments 0x4000 |
 | A4 | done | key and edge gesture: one screen back each, then to the background without finishing; reopened by icon and `am start`, same state. Debug and release |
-| A10 | done, but for a recording with the real screens | rotation, dark mode, font scale, app language, Home: same screen, typed text and focus (temporary field on History) |
+| A10 | done | rotation, dark mode, font scale, app language, Home, also during a recording: same process, screen and typed text |
 
 | arm64 release | Rune | Dioxus 0.9.0 |
 |---|---|---|
@@ -105,8 +143,6 @@ Debug APK (x86_64): 105 MB. Cold start of the stub app in release on the emulato
 
 ## For Core and the screens
 
-- **Status bar icons follow the system, not the theme setting**: dark app on a light system has black icons on black.
-  `Tx::set_color_scheme` when the theme is chosen, and at start.
 - Core's assumptions hold: `DeviceGps`, `DeviceImu` and `Background` are stateless (`Send + Sync`), one plugin per process behind them; only `request_*`
   and streams' starts wait (up to 60 s, and 5 s). After the task is removed, `start` runs again in the same process, on the same UI thread.
 - Back closes the keyboard, then takes the focus from the field, and only then goes back a screen.
