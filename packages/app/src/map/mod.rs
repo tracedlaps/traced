@@ -73,7 +73,27 @@ pub struct Map {
     panned: bool,
     query: TextEdit,
     places: Vec<Place>,
-    note: Option<String>,
+    note: Option<Note>,
+}
+
+/// What's said under the search box. Its words are the language's, whichever it is by then.
+#[derive(Clone, Debug, PartialEq)]
+enum Note {
+    Finding,
+    Lost,
+    NoPlaces,
+    Failed(String),
+}
+
+impl Note {
+    fn text(&self) -> String {
+        match self {
+            Self::Finding => t!("finding-location"),
+            Self::Lost => t!("location-not-found"),
+            Self::NoPlaces => t!("no-places"),
+            Self::Failed(e) => t!("search-failed", error: e),
+        }
+    }
 }
 
 /// What moves without rebuilding the view, in points of `Map::base`.
@@ -166,14 +186,14 @@ pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
 impl Map {
     /// Draws `path`, e.g. a recording's, and fits it.
     pub fn trace(&mut self, path: impl IntoIterator<Item = Waypoint>) {
-        *self.drive.borrow_mut() = Drive { path: path.into_iter().map(world).collect(), ..Drive::default() };
-        self.drive_rev.bump();
+        self.drive.take();
+        self.draw(path);
         self.fit(None);
     }
 
-    /// Adds `p` to the path, as it's driven.
-    pub fn extend(&mut self, p: Waypoint) {
-        self.drive.borrow_mut().path.push(world(p));
+    /// Draws `path` as far as it's driven, wherever the map is.
+    pub fn draw(&mut self, path: impl IntoIterator<Item = Waypoint>) {
+        self.drive.borrow_mut().path = path.into_iter().map(world).collect();
         self.drive_rev.bump();
     }
 
@@ -368,12 +388,11 @@ impl Map {
     }
 
     fn found(&mut self, reply: Result<Vec<Place>, String>) {
-        self.note = match &reply {
-            Ok(places) if places.is_empty() => Some(t!("no-places")),
-            Ok(_) => None,
-            Err(e) => Some(t!("search-failed", error: e)),
+        (self.places, self.note) = match reply {
+            Ok(places) if places.is_empty() => (places, Some(Note::NoPlaces)),
+            Ok(places) => (places, None),
+            Err(e) => (Vec::new(), Some(Note::Failed(e))),
         };
-        self.places = reply.unwrap_or_default();
     }
 
     fn overlay(&self, track: &Arc<Track>) -> Rc<Overlay> {
@@ -535,10 +554,10 @@ fn handles(p: &'static Palette, m: &Map, v: &View, get: Get, on: fn(&mut State, 
 
 fn find_me(s: &mut State, get: Get) {
     let here = s.recorder.locate();
-    get(s).note = Some(t!("finding-location"));
+    get(s).note = Some(Note::Finding);
     bg::run(here, move |s, here| {
         let m = get(s);
-        m.note = here.is_none().then(|| t!("location-not-found"));
+        m.note = here.is_none().then_some(Note::Lost);
         if let Some(here) = here {
             m.fly(here);
         }
@@ -567,18 +586,19 @@ fn search_box(p: &Palette, m: &Map, get: Get) -> El {
         .padding(12.0)
         .shadow(2.0, 8.0, p.shadow);
     let note = m.note.as_ref().map(|n| {
-        float(p, el())
+        float(p, col())
             .key("note")
             .px(12.0)
             .py(SMALL_GAP)
             .role("button")
-            .label(n.as_str())
-            .child(widgets::body(p, n))
+            .label(n.text())
+            .child(widgets::body(p, n.text()))
             .on_press(move |s: &mut State| get(s).note = None)
     });
     let places = m.places.iter().enumerate().map(|(i, place)| {
         let at = place.at;
-        el().key(format!("place-{i}"))
+        col()
+            .key(format!("place-{i}"))
             .role("button")
             .label(place.name.as_str())
             .px(12.0)
