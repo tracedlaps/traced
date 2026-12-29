@@ -4,7 +4,7 @@
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
@@ -221,6 +221,32 @@ struct Device {
     gps: Option<DeviceGps>,
     imu: Option<DeviceImu>,
     background: Option<Background>,
+    /// How many `Awake`s there are: one recording may still be saving as the next starts.
+    awake: Mutex<usize>,
+}
+
+/// Keeps the phone from stopping what's running, until it's saved. Doesn't wait for a frame: in the background there are none.
+struct Awake(Arc<Device>);
+
+impl Awake {
+    fn new(device: &Arc<Device>) -> Self {
+        let mut awake = device.awake.lock().unwrap();
+        if *awake == 0 {
+            device.set_recording(true);
+        }
+        *awake += 1;
+        Self(device.clone())
+    }
+}
+
+impl Drop for Awake {
+    fn drop(&mut self) {
+        let mut awake = self.0.awake.lock().unwrap();
+        *awake -= 1;
+        if *awake == 0 {
+            self.0.set_recording(false);
+        }
+    }
 }
 
 struct Running {
@@ -228,6 +254,7 @@ struct Running {
     /// Its id in the store; `None` if it isn't being saved.
     saved: Option<Uuid>,
     run: Run,
+    awake: Awake,
 }
 
 /// What a start gives, once it's allowed.
@@ -251,7 +278,7 @@ impl Device {
         if let Some(gps) = &gps {
             wake_on(gps.status());
         }
-        Self { gps, imu: DeviceImu::new(), background: Background::new() }
+        Self { gps, imu: DeviceImu::new(), background: Background::new(), awake: Mutex::default() }
     }
 
     fn permission(&self) -> Option<Permission> {
@@ -408,20 +435,17 @@ impl Recorder {
         }
     }
 
-    fn install(&mut self, track: Option<Arc<Track>>, Started { kind, recording, saved, status }: Started) {
+    fn install(&mut self, track: Option<Arc<Track>>, Started { kind, recording, saved, status }: Started, awake: Awake) {
         let run = Run::new(kind, track, &recording, status);
         self.live = Handles::default();
         self.run = Some(run.clone());
-        RUNNING.set(Some(Running { recording, saved, run }));
-        self.device.set_recording(true);
+        RUNNING.set(Some(Running { recording, saved, run, awake }));
     }
 
     /// Lets go of what's running; dropping it stops it.
     fn uninstall(&mut self) -> Option<Running> {
-        let running = RUNNING.take()?;
         self.run = None;
-        self.device.set_recording(false);
-        Some(running)
+        RUNNING.take()
     }
 
     /// Shows the guide, if this is a strict phone where Traced isn't allowed in the background.
@@ -515,11 +539,20 @@ impl Run {
         self.ended = feed.fix.has_changed().is_err();
     }
 
-    /// What a view is built from, unlike the numbers it binds to `Handles`. A run on the map moves it with every fix.
+    /// How many of a replay's fixes are behind.
+    pub fn passed(&self) -> Option<usize> {
+        let Kind::Replay(_, fixes) = &self.kind else { return None };
+        Some(match self.fix {
+            _ if self.ended => fixes.len(),
+            Some(fix) => fixes.partition_point(|f| f.timestamp <= fix.timestamp),
+            None => 0,
+        })
+    }
+
+    /// What a view is built from, unlike the numbers it binds to `Handles`: a capture can be used from its second point.
     fn shape(&self) -> impl PartialEq + use<> {
         let session = self.session.map(|s| LiveSessionSnapshot { delta: s.delta.map(sign), ..s });
-        let mapped = self.track.is_none() && !matches!(self.kind, Kind::Recording);
-        (self.ended, self.fix.is_some(), session, self.g.map(|g| g.aligned), mapped.then_some((self.fix, self.trace.len())))
+        (self.ended, self.fix.is_some(), session, self.g.map(|g| g.aligned), self.trace.len() > 1)
     }
 }
 
@@ -528,7 +561,7 @@ fn sign(d: TimeDelta) -> TimeDelta {
     TimeDelta::seconds(if d < TimeDelta::zero() { -1 } else { 1 })
 }
 
-fn waypoint(fix: GPSFix) -> Waypoint {
+pub fn waypoint(fix: GPSFix) -> Waypoint {
     Waypoint::new(fix.longitude, fix.latitude)
 }
 
@@ -623,9 +656,14 @@ impl State {
     /// Stops the capture; `done` gets its path's waypoints.
     pub fn end_capture(&mut self, done: impl FnOnce(&mut State, Vec<Waypoint>) + Send + 'static) {
         if self.recorder.capturing()
-            && let Some(Running { recording, .. }) = self.recorder.uninstall()
+            && let Some(Running { recording, awake, .. }) = self.recorder.uninstall()
         {
-            bg::run(async { recording.stop().await.trace.unwrap_or_default() }, done);
+            let finish = async move {
+                let path = recording.stop().await.trace.unwrap_or_default();
+                drop(awake);
+                path
+            };
+            bg::run(finish, done);
         }
     }
 
@@ -638,7 +676,7 @@ impl State {
 
     /// Stops the recording, saving it, or the replay; shows its results.
     pub fn stop(&mut self) {
-        let Some(Running { recording, saved, run }) = self.recorder.uninstall() else { return };
+        let Some(Running { recording, saved, run, awake }) = self.recorder.uninstall() else { return };
         if let Kind::Replay(id, _) = run.kind {
             return self.leave_live(Route::SavedResults(id));
         }
@@ -650,6 +688,7 @@ impl State {
             if let Some(id) = saved {
                 storage.finish(id, &summary);
             }
+            drop(awake);
             (Arc::new(summary), storage.recordings())
         };
         bg::run(finish, |s, (summary, recordings)| {
@@ -682,14 +721,15 @@ impl State {
             return;
         }
         (self.recorder.starting, self.recorder.refused) = (true, None);
-        bg::run(start, |s, started| {
+        let device = self.recorder.device.clone();
+        bg::run(async move { start.await.map(|started| (started, Awake::new(&device))) }, |s, started| {
             s.recorder.starting = false;
             s.recorder.resume();
             match started {
                 // Its screen was left meanwhile.
-                Ok(Started { kind: Kind::Capture, .. }) if *s.route() != Route::RecordTrack => {}
-                Ok(started) => {
-                    s.recorder.install(track, started);
+                Ok((Started { kind: Kind::Capture, .. }, _)) if *s.route() != Route::RecordTrack => {}
+                Ok((started, awake)) => {
+                    s.recorder.install(track, started, awake);
                     if !s.recorder.capturing() {
                         s.push(Route::Live);
                     }
@@ -719,10 +759,15 @@ mod tests {
         rt
     }
 
+    fn driving(s: &State) -> bool {
+        s.recorder.run.as_ref().is_some_and(|r| r.fix.is_some())
+    }
+
     /// A phone that answers so, instead of the mock.
     fn phone(rt: &mut Runtime<State>, gps: Option<(Permission, bool)>, check: Check) {
         let gps = gps.map(|(permission, location)| DeviceGps { permission, location });
-        rt.state.recorder.device = Arc::new(Device { gps, imu: None, background: Some(Background(check)) });
+        let background = Some(Background { check, ..Default::default() });
+        rt.state.recorder.device = Arc::new(Device { gps, imu: None, background, awake: Mutex::default() });
         rt.state.recorder.use_mock = false;
     }
 
@@ -741,6 +786,87 @@ mod tests {
         let s = &rt.state;
         assert_eq!((s.recordings.len(), s.recorder.busy()), (1, false));
         assert_eq!(s.storage.fixes(id).len(), s.recorder.last_summary.as_ref().unwrap().fixes.len());
+    }
+
+    /// The app at Speed, its mock on a phone with a service: whether that runs, and how often it was switched.
+    fn with_service() -> (Runtime<State>, watch::Receiver<(bool, usize)>) {
+        let mut rt = test::app();
+        rt.state.show(Route::Speed);
+        phone(&mut rt, None, Check::default());
+        rt.state.recorder.use_mock = true;
+        let service = rt.state.recorder.device.background.as_ref().unwrap().service.subscribe();
+        (rt, service)
+    }
+
+    /// Until the service was switched `to`, without a frame, as in the background.
+    fn switched(service: &watch::Receiver<(bool, usize)>, to: (bool, usize)) {
+        let mut service = service.clone();
+        let wait = async move { tokio::time::timeout(Duration::from_secs(3), service.wait_for(|&s| s == to)).await.is_ok() };
+        assert!(futures::executor::block_on(bg::spawn(wait)).unwrap(), "the service was never {to:?}");
+    }
+
+    #[test]
+    fn the_service_runs_from_start_to_saved() {
+        let (mut rt, service) = with_service();
+        rt.state.start(None);
+        switched(&service, (true, 1));
+        assert!(rt.state.recorder.run.is_none(), "no frame yet");
+        test::until(&mut rt, driving);
+        rt.state.stop();
+        switched(&service, (false, 2));
+        assert_eq!(rt.state.storage.recordings().len(), 1, "switched off before it was saved");
+    }
+
+    #[test]
+    fn the_service_outlasts_a_stop_followed_by_a_start() {
+        let (mut rt, service) = with_service();
+        rt.state.start(None);
+        test::until(&mut rt, driving);
+        let storage = rt.state.storage.clone();
+        rt.state.stop();
+        rt.state.start(None);
+        test::until(&mut rt, |s| driving(s) && s.recordings.len() == 1);
+        assert!(service.borrow().0);
+        rt.state.stop();
+        test::until(&mut rt, |_| storage.recordings().len() == 2 && !service.borrow().0);
+
+        // However the two overlap.
+        let device = rt.state.recorder.device.clone();
+        let n = service.borrow().1;
+        let (last, next) = (Awake::new(&device), Awake::new(&device));
+        drop(last);
+        assert_eq!(*service.borrow(), (true, n + 1));
+        drop(next);
+        assert_eq!(*service.borrow(), (false, n + 2));
+    }
+
+    #[test]
+    fn the_service_runs_for_captures_and_replays() {
+        let (mut rt, service) = with_service();
+        rt.state.push(Route::RecordTrack);
+        rt.state.start_capture();
+        switched(&service, (true, 1));
+        test::until(&mut rt, |s| s.recorder.capturing());
+        rt.state.end_capture(|_, _| ());
+        switched(&service, (false, 2));
+
+        rt.state.start_capture();
+        rt.state.back();
+        switched(&service, (true, 3));
+        test::until(&mut rt, |s| !s.recorder.starting);
+        assert_eq!(*service.borrow(), (false, 4), "left before it started");
+
+        let track = rt.state.saved_tracks[0].clone();
+        let id = test::saved_drive(&mut rt.state, &track, 60);
+        rt.state.replay(id, None, None);
+        switched(&service, (true, 5));
+        test::until(&mut rt, |s| s.recorder.replaying().is_some());
+        rt.state.stop();
+        assert_eq!(*service.borrow(), (false, 6));
+
+        rt.state.replay(Uuid::nil(), None, None);
+        test::until(&mut rt, |s| s.recorder.refused.is_some());
+        assert_eq!(*service.borrow(), (false, 6), "nothing to replay");
     }
 
     #[test]
@@ -773,6 +899,7 @@ mod tests {
             let refused = refusal(rt.state.recorder.refused.as_ref().unwrap());
             assert!(refused.contains(why), "{refused}");
             assert!(*rt.state.route() == Route::Speed && !rt.state.recorder.busy());
+            assert_eq!(rt.state.recorder.device.background.as_ref().unwrap().service.borrow().1, 0);
             rt.state.push(Route::Tracks);
             assert!(rt.state.recorder.refused.is_none());
         }
@@ -790,7 +917,8 @@ mod tests {
         r.skip_guide();
         assert!(r.guide.is_none() && !r.guide_on_start());
         r.guide_skipped = false;
-        r.device = Arc::new(Device { gps: None, imu: None, background: Some(Background(Check { exempt: true, ..strict })) });
+        phone(&mut rt, None, Check { exempt: true, ..strict });
+        let r = &mut rt.state.recorder;
         assert!(!r.guide_on_start());
         assert!(r.needs_notifications());
     }
@@ -801,7 +929,7 @@ mod tests {
         let mut rt = test::app();
         rt.state.show(Route::History);
         let track = rt.state.saved_tracks[0].clone();
-        let id = saved_drive(&rt.state, &track, 130);
+        let id = test::saved_drive(&mut rt.state, &track, 130);
         rt.state.replay(id, Some(track), None);
         test::until(&mut rt, |s| *s.route() == Route::Live);
         assert_eq!(rt.state.recorder.replaying(), Some(id));
@@ -827,13 +955,14 @@ mod tests {
         assert_eq!(rt.stats.commits - commits, shapes, "only a new shape rebuilds the view");
         rt.state.stop();
         assert_eq!(*rt.state.route(), Route::SavedResults(id));
-        assert_eq!(rt.state.recordings.len(), 0, "a replay isn't saved");
+        assert_eq!(rt.state.storage.recordings().len(), 1, "a replay isn't saved");
     }
 
     #[test]
     fn a_trimmed_replay_skips_to_the_start() {
         let mut rt = test::app();
-        let id = saved_drive(&rt.state, &rt.state.saved_tracks[0].clone(), 130);
+        let track = rt.state.saved_tracks[0].clone();
+        let id = test::saved_drive(&mut rt.state, &track, 130);
         let from = rt.state.storage.fixes(id)[60].timestamp;
         rt.state.replay(id, None, Some((from, from + TimeDelta::seconds(10))));
         // It leads in with 3 s.
@@ -847,22 +976,10 @@ mod tests {
         let mut rt = test::app();
         rt.state.show(Route::Speed);
         rt.state.start(None);
-        test::until(&mut rt, |s| s.recorder.run.as_ref().is_some_and(|r| r.fix.is_some()));
+        test::until(&mut rt, driving);
         rt.state.stop();
         test::until(&mut rt, |s| s.recorder.last_summary.is_some());
         assert!(rt.state.recordings[0].session.is_none());
-    }
-
-    /// A recording of `secs` seconds round `track` at 72 km/h.
-    fn saved_drive(s: &State, track: &Track, secs: i64) -> Uuid {
-        let from = Utc::now();
-        let (id, mut journal) = s.storage.begin(from, Some(track)).unwrap();
-        for i in 0..secs {
-            let at = track.point_at((i as f64 * 20.0).rem_euclid(track.length()));
-            let timestamp = from + TimeDelta::seconds(i);
-            journal.on_fix(GPSFix { latitude: at.y(), longitude: at.x(), speed_ms: 20.0, timestamp, ..Default::default() });
-        }
-        id
     }
 
     #[test]
@@ -962,17 +1079,23 @@ mod fake {
         }
     }
 
-    pub struct Background(pub Check);
+    #[derive(Default)]
+    pub struct Background {
+        pub check: Check,
+        /// Whether the service runs, and how often it was switched.
+        pub service: watch::Sender<(bool, usize)>,
+    }
 
     impl Background {
         pub fn new() -> Option<Self> {
             None
         }
-        pub fn set_recording(&self, _on: bool) -> Result<(), GpsError> {
+        pub fn set_recording(&self, on: bool) -> Result<(), GpsError> {
+            self.service.send_modify(|(was, n)| (*was, *n) = (on, *n + 1));
             Ok(())
         }
         pub fn check(&self) -> Result<Check, GpsError> {
-            Ok(self.0)
+            Ok(self.check)
         }
         pub fn request_notifications(&self) -> Result<(), GpsError> {
             Ok(())

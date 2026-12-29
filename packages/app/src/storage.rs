@@ -189,14 +189,6 @@ impl Storage {
         self.export(&path).ok_or("export failed")?;
         platform::save_file(path, name).await
     }
-
-    /// Replaces everything with a backup the user picks; `Ok(false)` if they cancel.
-    /// `State::reload` then shows it.
-    pub async fn restore_backup(self) -> Result<bool, String> {
-        let Some(file) = platform::pick_file().await? else { return Ok(false) };
-        self.restore(&file.path).map_err(|e| format!("{}: {e}", file.name))?;
-        Ok(true)
-    }
 }
 
 /// Saves each fix and sample as it arrives, so a crash loses at most the one being written.

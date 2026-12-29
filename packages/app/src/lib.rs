@@ -27,9 +27,9 @@ pub mod draft;
 #[path = "../../ui/src/layout.rs"]
 pub mod layout;
 
-use rune::{AppSpec, Cx, El, Key, KeyEvent, Tx, Waker, col};
+use rune::{AppSpec, ColorScheme, Cx, El, Key, KeyEvent, Tx, Waker, col};
 
-use crate::{state::State, storage::Storage};
+use crate::{prefs::Theme, state::State, storage::Storage};
 
 /// The whole window.
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
@@ -75,13 +75,25 @@ fn setup(s: &mut State, waker: Waker) {
 }
 
 /// Before each frame: whether anything came in that the view must be rebuilt for.
-fn poll(s: &mut State, _now: f64, _tx: &mut Tx) -> bool {
+fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     let arrived = bg::drain(s);
+    // The system's bars go with the theme, not with the phone's.
+    if s.bars.replace(s.theme) != Some(s.theme) {
+        tx.set_color_scheme(match s.theme {
+            Theme::System => ColorScheme::System,
+            Theme::Light => ColorScheme::Light,
+            Theme::Dark => ColorScheme::Dark,
+        });
+    }
     // On launch, and again when the language changes.
     if s.checked_in != s.shown_in.get() && !tooling() {
         s.check_updates();
     }
-    s.recorder.poll(s.units) || arrived
+    // What's running first: the maps follow it.
+    let changed = s.recorder.poll(s.units);
+    screens::live::poll(s);
+    let moved = map::poll(s, now, tx);
+    changed || arrived || moved
 }
 
 /// Android's back arrives as Escape; unhandled, the app goes to the background.
@@ -92,7 +104,7 @@ fn on_key(s: &mut State, e: &KeyEvent, _tx: &mut Tx) -> bool {
 pub fn start() {
     rune::App::new(spec())
         .on_focus(|s, focused, _| {
-            if focused {
+            if focused && !tooling() {
                 s.resume();
             }
         })
@@ -105,11 +117,14 @@ rune::android_main!(start);
 pub mod test {
     //! Driving the app without a window, on a store of its own.
 
-    use std::{thread, time::Duration};
+    use std::{cell::RefCell, sync::Arc, thread, time::Duration};
 
-    use rune::{Env, Runtime};
+    use chrono::{TimeDelta, Utc};
+    use rune::{AppSpec, ColorScheme, Env, Runtime, Tx};
+    use traced_core::{gps::GPSFix, recorder::RecordingSummary, track::Track};
+    use uuid::Uuid;
 
-    use crate::state::State;
+    use crate::{prefs::Theme, state::State};
 
     pub fn app() -> Runtime<State> {
         app_at((412.0, 915.0), true)
@@ -136,6 +151,39 @@ pub mod test {
         assert_eq!((label.as_str(), y + taller, taller > h), ("Histórico", 895.0, true));
         rt.set_keyboard_inset(300.0);
         assert!(tab(&mut rt).is_none(), "the keyboard takes the tabs' place");
+    }
+
+    /// Saves a recording of `secs` seconds round `track` at 72 km/h.
+    pub fn saved_drive(s: &mut State, track: &Arc<Track>, secs: i64) -> Uuid {
+        let from = Utc::now();
+        let fixes = (0..secs).map(|i| {
+            let at = track.point_at((i as f64 * 20.0).rem_euclid(track.length()));
+            GPSFix { latitude: at.y(), longitude: at.x(), speed_ms: 20.0, timestamp: from + TimeDelta::seconds(i), ..Default::default() }
+        });
+        let (id, mut journal) = s.storage.begin(from, Some(track)).unwrap();
+        let fixes: Vec<_> = fixes.inspect(|&fix| journal.on_fix(fix)).collect();
+        s.storage.finish(id, &RecordingSummary::replay(from, fixes, Vec::new(), Some(track.clone())));
+        s.recordings = s.storage.recordings();
+        id
+    }
+
+    /// Headless has no bars: this hears what the window would be told.
+    #[test]
+    fn the_systems_bars_follow_the_theme() {
+        thread_local!(static TOLD: RefCell<Vec<ColorScheme>> = const { RefCell::new(Vec::new()) });
+        fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
+            let rebuild = crate::poll(s, now, tx);
+            TOLD.with_borrow_mut(|told| told.extend(tx.cold().and_then(|tx| tx.color_scheme)));
+            rebuild
+        }
+        let spec = AppSpec { poll: Some(poll), ..crate::spec() };
+        let mut rt = rune::App::new(spec).headless_runtime((412.0, 915.0), Env::new(true, 1.0));
+        for theme in [Theme::System, Theme::System, Theme::Light, Theme::Dark, Theme::System] {
+            rt.state.choose(theme);
+            rt.frame(0.0);
+        }
+        use ColorScheme::*;
+        assert_eq!(TOLD.take(), [System, Light, Dark, System]);
     }
 
     /// Frames until `done`, for work on other threads.

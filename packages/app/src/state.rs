@@ -103,6 +103,8 @@ pub struct State {
     /// The language of `releases`, and the one the last view was in.
     pub checked_in: &'static str,
     pub shown_in: Cell<&'static str>,
+    /// The theme the system's bars were last told.
+    pub bars: Option<Theme>,
     /// A file another app opened, until the editor imports it.
     pub incoming: Option<PickedFile>,
     /// The `theme` scene, shown in place of the app.
@@ -144,6 +146,7 @@ impl State {
             releases: None,
             checked_in: "",
             shown_in: Cell::new(""),
+            bars: None,
             incoming: None,
             gallery: None,
             shell: Default::default(),
@@ -269,7 +272,7 @@ impl State {
             Route::RecordTrack => self.capture = Default::default(),
             Route::Results => (self.results, self.report, self.lap_chart) = Default::default(),
             Route::Settings => (self.settings, self.backup, self.updates) = Default::default(),
-            Route::Live => self.live = Default::default(),
+            Route::Live => self.live = live::Ui::new(&self.recorder),
         }
     }
 }

@@ -37,16 +37,12 @@ impl Default for Ui {
 }
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
-    let p = theme(s, cx);
-    let [top, right, bottom, left] = cx.safe_area();
-    let keyboard = cx.keyboard_inset();
-    let (route, welcome) = (*s.route(), !s.onboarded);
-    let screen = if welcome {
+    let screen = if !s.onboarded {
         onboarding::view(s, cx)
     } else if s.recorder.guide.is_some() {
         guide::view(s, cx)
     } else {
-        match route {
+        match *s.route() {
             Route::History => history::view(s, cx),
             Route::SavedResults(_) => saved_results::view(s, cx),
             Route::Speed => speed::view(s, cx),
@@ -60,9 +56,17 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             Route::Live => live::view(s, cx),
         }
     };
-    let bare = welcome || route == Route::Live;
+    around(s, cx, screen)
+}
+
+fn around(s: &State, cx: &mut Cx<State>, screen: El) -> El {
+    let (p, route) = (theme(s, cx), *s.route());
+    let [top, right, bottom, left] = cx.safe_area();
+    let keyboard = cx.keyboard_inset();
+    let bare = !s.onboarded || route == Route::Live;
     let ((at, opacity), glide) = (&s.shell.drag, Curve::tween(IN.as_secs_f32(), Easing::EASE_OUT));
-    let mut slid = col().grow(1.0).min_h(0.0).live_offset(at.smooth_with(glide)).live_opacity(opacity.smooth_with(glide));
+    // Keyed, or the bar appearing above would make it another element: its focus and scroll lost.
+    let mut slid = col().key("screen").grow(1.0).min_h(0.0).live_offset(at.smooth_with(glide)).live_opacity(opacity.smooth_with(glide));
     if !bare && s.recorder.guide.is_none() && TABS.contains(&route) {
         slid = slid.on_drag(swipe).claims_drag_axis(true).touch_drag_axis(true);
     }
@@ -109,7 +113,7 @@ fn tabs(p: &Palette, route: Route) -> El {
         } else {
             icon(d, ICON, p.muted)
         };
-        let words = text(label.clone()).font(theme::tab()).color(if active { p.accent } else { p.muted });
+        let words = text(label.clone()).font(theme::tab_label()).color(if active { p.accent } else { p.muted });
         col()
             .grow(1.0)
             .flex_basis(0.0)
@@ -300,6 +304,45 @@ mod tests {
     }
 
     #[test]
+    fn typing_goes_on_as_the_bar_appears() {
+        fn view(s: &State, cx: &mut Cx<State>) -> El {
+            let field = widgets::input(theme(s, cx), s.gallery.as_ref().unwrap(), "name", |s| s.gallery.as_mut().unwrap());
+            around(s, cx, field)
+        }
+        let mut state = State::new(Storage::memory());
+        state.show(Route::Tracks);
+        state.gallery = Some(TextEdit::default());
+        let mut rt = Runtime::new(state, view, (412.0, 915.0), rune::Env::new(true, 1.0));
+        rt.frame(0.0);
+        drag(&mut rt, 1.0, (200.0, 20.0), (0.0, 0.0), true);
+        for (t, typed) in [(2.0, "Kart"), (3.0, "ing")] {
+            rt.ime(Ime::Commit(typed.into()));
+            rt.state.releases = Some(Ok(vec![Release { version: "0.10.0".into(), changes: Vec::new(), url: String::new() }]));
+            rt.invalidate();
+            rt.frame(t);
+        }
+        assert!(rt.elements().iter().any(|e| e.label.as_ref().is_some_and(|l| l.contains("0.10.0"))));
+        assert_eq!(rt.state.gallery.as_ref().unwrap().text, "Karting");
+    }
+
+    #[test]
+    fn tab_labels_stay_apart_when_enlarged() {
+        for text_scale in [1.0, 1.3, 2.0] {
+            let mut rt = test::app_at((360.0, 640.0), true);
+            rt.set_languages(["pt-PT"]);
+            rt.set_system_text_scale(text_scale);
+            rt.state.show(Route::Tracks);
+            rt.frame(0.0);
+            let names = ["Histórico", "Pistas", "Velocidade", "Editor", "Definições"];
+            let labels: Vec<_> = rt.elements().into_iter().filter(|e| e.text.as_deref().is_some_and(|t| names.contains(&t))).collect();
+            let labels: Vec<_> = labels.iter().map(|e| e.rect).filter(|r| r[1] > 500.0).collect();
+            assert_eq!(labels.len(), 5);
+            assert!(labels.is_sorted_by(|a, b| a[0] + a[2] + 4.0 <= b[0]), "at {text_scale}: {labels:?}");
+            assert!(labels[0][0] >= 0.0 && labels[4][0] + labels[4][2] <= 360.0, "at {text_scale}: {labels:?}");
+        }
+    }
+
+    #[test]
     fn tabs_and_back() {
         let mut rt = test::app();
         rt.state.show(Route::Speed);
@@ -329,6 +372,7 @@ mod tests {
         rt.click_by_role("button", "Version 0.10.0 is available · update");
         assert_eq!(*rt.state.route(), Route::Settings);
         rt.state.back();
+        rt.invalidate();
         rt.frame(1.0);
         assert!(!rt.elements().iter().any(|e| e.label.as_ref().is_some_and(|l| l.contains("0.10.0"))));
         SCENES[1].1(&mut rt.state);
