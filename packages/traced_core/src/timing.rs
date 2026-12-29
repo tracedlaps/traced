@@ -2,16 +2,16 @@
 
 use chrono::TimeDelta;
 use geo::{Coord, Point};
-use uuid::Uuid;
-
+#[cfg(feature = "native")]
+use {crate::store::SavedRecording, uuid::Uuid};
 use crate::{
     gps::GPSFix,
-    store::SavedRecording,
     track::{Lap, Track},
 };
 
 /// The fastest lap (or run) on `track_id` across `recordings`, with its recording's id.
 /// Laps with a GPS gap don't count: their crossings are unreliable.
+#[cfg(feature = "native")]
 pub fn best_lap(recordings: &[SavedRecording], track_id: Uuid) -> Option<(Uuid, &Lap)> {
     recordings
         .iter()

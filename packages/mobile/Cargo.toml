@@ -7,6 +7,7 @@ license.workspace = true
 [dependencies]
 dioxus = { workspace = true, features = ["router"] }
 traced_core = { workspace = true }
+ui = { workspace = true }
 changelog = { workspace = true }
 tokio = { version = "1", features = ["time", "sync", "rt"] }
 futures = "0.3"

@@ -1,14 +1,21 @@
+//! A Leaflet map in the WebView: draws waypoints, a track and paths; reports taps and drags.
+
+use std::{future::Future, pin::Pin, rc::Rc};
+
 use dioxus::{document::Eval, prelude::*};
 use dioxus_i18n::t;
 use serde::{Deserialize, Serialize};
-use traced_core::{gps::GPSFix, track::Waypoint};
+use traced_core::{
+    gps::GPSFix,
+    track::{Track, Waypoint},
+};
 
-use crate::recorder::RecorderCtx;
+use crate::layout::Layout;
 
 /// Leaflet, then the map side of the channel. Leaflet only runs once per app, not per map.
 const MAP_JS: &str = concat!(
     "if (!window.L) {\n",
-    include_str!("../../assets/leaflet/leaflet.js"),
+    include_str!("../assets/leaflet/leaflet.js"),
     "\n}\n",
     include_str!("map.js"),
 );
@@ -60,6 +67,34 @@ pub struct Overlay {
     pub view_box: String,
     pub svg: String,
     pub bounds: [LatLng; 2],
+}
+
+impl Overlay {
+    /// The track's `Layout`, placed over the map by un-projecting its view box's corners.
+    pub fn of(track: &Track) -> Self {
+        let layout = Layout::new(track);
+        let [x, y, w, h] = layout.view_box;
+        // SVG y points down: 0.0 - y, not -y, so no "-0.0".
+        let at = |x: f64, y: f64| LatLng::from(track.projection.unproject(Waypoint::new(x, 0.0 - y)));
+        Self {
+            view_box: format!("{x} {y} {w} {h}"),
+            svg: layout.markup(None, None),
+            bounds: [at(x, y + h), at(x + w, y)],
+        }
+    }
+}
+
+/// Where the user is, for the map's "my location": the app's own fix when it provides this
+/// as context (Android's WebView has no geolocation), else the browser's.
+#[derive(Clone)]
+pub struct Locate(pub Rc<dyn Fn() -> Pin<Box<dyn Future<Output = Option<LatLng>>>>>);
+
+impl Locate {
+    async fn browser() -> Option<LatLng> {
+        let js = "return await new Promise((r) => navigator.geolocation?.getCurrentPosition(\
+            (p) => r({ lat: p.coords.latitude, lng: p.coords.longitude }), () => r(null), { enableHighAccuracy: true, timeout: 15000 }) ?? r(null));";
+        document::eval(js).join::<Option<LatLng>>().await.ok().flatten()
+    }
 }
 
 /// What the user did to the track on the map.
@@ -130,7 +165,8 @@ pub fn Map(
     #[props(default = true)] locate: bool,
     #[props(default = true)] search: bool,
 ) -> Element {
-    let ctx = use_context::<RecorderCtx>();
+    let locate_with = try_use_context::<Locate>();
+    let locate_with = use_hook(|| CopyValue::new(locate_with));
     let mut map = use_signal(|| None::<Eval>);
     let mut query = use_signal(String::new);
     let mut results = use_signal(Vec::<Place>::new);
@@ -145,10 +181,14 @@ pub fn Map(
     use_effect(move || send(ToMap::View(view())));
     let find_me = move || async move {
         note.set(Some(t!("finding-location")));
-        match ctx.locate().await {
-            Some(fix) => {
+        let at = match locate_with.cloned() {
+            Some(Locate(f)) => f().await,
+            None => Locate::browser().await,
+        };
+        match at {
+            Some(at) => {
                 note.set(None);
-                send(ToMap::Fly(LatLng { lat: fix.latitude, lng: fix.longitude }));
+                send(ToMap::Fly(at));
             }
             None => note.set(Some(t!("location-not-found"))),
         }
@@ -156,6 +196,7 @@ pub fn Map(
 
     rsx! {
         document::Stylesheet { href: asset!("/assets/leaflet/leaflet.css") }
+        document::Stylesheet { href: asset!("/assets/map.css") }
         div { class: "map",
             // Never conditional: re-rendering it would lose the map.
             div {

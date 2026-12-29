@@ -4,6 +4,7 @@ use chrono::{DateTime, Utc};
 use futures::stream::BoxStream;
 use tokio::sync::watch;
 
+#[cfg(feature = "native")]
 pub mod mock;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq)]

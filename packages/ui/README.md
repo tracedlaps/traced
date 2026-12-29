@@ -1,16 +1,13 @@
 # UI
 
-This crate contains all shared components for the workspace. This is a great place to place any UI you would like to use in multiple platforms like a common `Button` or `Navbar` component.
+Components the Android app (`mobile`) and the website (`web`) share:
 
-```
-ui/
-├─ src/
-│  ├─ lib.rs # The entrypoint for the ui crate
-│  ├─ hero.rs # The Hero component that will be used in every platform
-│  ├─ echo.rs # The shared echo component that communicates with the server
-│  ├─ navbar.rs # The Navbar component that will be used in the layout of every platform's router
-```
+- `map`: the Leaflet map, with place search, layers and "my location".
+- `draft`: a track being edited, its gates on waypoints.
+- `editor::TrackEditor`: the map editor's map and sheet; each app adds its own actions (save, export).
+- `layout`: a track drawn as SVG.
+- `i18n/*.ftl`: the translations, exported as `ui::EN` and `ui::PT`.
 
-## Dependencies
-
-Since this crate is shared between multiple platforms, it should not pull in any platform specific dependencies. For example, if you want to use the `web_sys` crate in the web build of your app, you should not add it to this crate. Instead, you should add platform specific dependencies to the [web](../web/Cargo.toml), [desktop](../desktop/Cargo.toml), or [mobile](../mobile/Cargo.toml) crates.
+No platform dependencies here: `traced_core` comes without its `native` feature (SQLite, mock GPS),
+so this builds for `wasm32-unknown-unknown` too. Styles for the map and sheet are in
+`assets/map.css`, reading each app's `--bg`, `--fg`, `--muted`, `--line`, `--accent` and `--sector-*`.

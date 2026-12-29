@@ -5,10 +5,10 @@ use traced_core::clock::Clock;
 use dioxus::prelude::*;
 use dioxus_i18n::t;
 use traced_core::{imu::GForceSnapshot, track::LiveStatus};
+use ui::map::{Map, View};
 
 use super::{
     gps_status, lap_time,
-    map::{Map, View},
     track_map::TrackMap,
     Delta,
 };

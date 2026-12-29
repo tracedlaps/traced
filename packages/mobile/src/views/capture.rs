@@ -2,11 +2,14 @@ use dioxus::{core::spawn_forever, prelude::*};
 use dioxus_i18n::t;
 
 use super::{
-    editor::{Draft, Editor},
-    gps_status,
-    map::{street_at, Map, View},
-    refusal,
+    editor::Editor,
+    gps_status, refusal,
 };
+use ui::{
+    draft::Draft,
+    map::{street_at, Map, View},
+};
+
 use crate::{gps::wire::Permission, recorder::RecorderCtx, units::Units, Route};
 
 /// Trace a drive or walk on the map, then open it in the editor to place gates and save.

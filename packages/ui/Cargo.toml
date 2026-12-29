@@ -6,7 +6,7 @@ license.workspace = true
 
 [dependencies]
 dioxus = { workspace = true }
-api = { workspace = true }
-
-[features]
-server = ["api/server"]
+dioxus-i18n = "0.5.1"
+traced_core = { path = "../traced_core", default-features = false }
+serde = { version = "1", features = ["derive"] }
+uuid = "1.26.1"
