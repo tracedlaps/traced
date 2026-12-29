@@ -171,6 +171,8 @@ import-bad-line = Line { $line } has no valid latitude and longitude.
 import-bad-xml = Not valid XML: { $detail }
 
 ## Map
+map = Map
+waypoint-n = Waypoint { $n }
 finding-location = Finding your location…
 location-not-found = Couldn't find your location.
 no-places = No places found.

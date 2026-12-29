@@ -171,6 +171,8 @@ import-bad-line = A linha { $line } não tem latitude e longitude válidas.
 import-bad-xml = XML inválido: { $detail }
 
 ## Map
+map = Mapa
+waypoint-n = Ponto { $n }
 finding-location = A procurar a sua localização…
 location-not-found = Não foi possível encontrar a sua localização.
 no-places = Nenhum local encontrado.
