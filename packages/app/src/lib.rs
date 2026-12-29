@@ -35,6 +35,9 @@ use crate::{state::State, storage::Storage};
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     theme::set_text_scale(cx.system_text_scale());
     i18n::apply(s.language, cx.system_languages());
+    if s.shown_in.replace(i18n::lang()) != i18n::lang() {
+        bg::post().wake(); // for `poll` to see it
+    }
     let p = theme::theme(s, cx);
     cx.foreground(p.fg);
     let screen = match s.gallery {
@@ -54,7 +57,7 @@ pub fn spec() -> AppSpec<State> {
     }
 }
 
-/// Tests, and snapshot or script runs (any `--flag`), never touch the user's data or the network.
+/// Tests, and snapshot or script runs (any `--flag`), never touch the user's data, the network or the phone.
 fn tooling() -> bool {
     cfg!(test) || std::env::args().any(|a| a.starts_with("--"))
 }
@@ -66,13 +69,17 @@ fn init() -> State {
 fn setup(s: &mut State, waker: Waker) {
     bg::set_waker(waker);
     if !tooling() {
-        s.launch();
+        s.resume();
     }
 }
 
 /// Before each frame: whether anything came in that the view must be rebuilt for.
 fn poll(s: &mut State, _now: f64, _tx: &mut Tx) -> bool {
     let arrived = bg::drain(s);
+    // On launch, and again when the language changes.
+    if s.checked_in != s.shown_in.get() && !tooling() {
+        s.check_updates();
+    }
     s.recorder.poll(s.units) || arrived
 }
 
