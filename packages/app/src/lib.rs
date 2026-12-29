@@ -3,6 +3,8 @@
 #[macro_use]
 pub mod i18n;
 pub mod bg;
+#[cfg(test)]
+mod frames;
 pub mod map;
 pub mod platform;
 pub mod prefs;
@@ -117,11 +119,15 @@ rune::android_main!(start);
 pub mod test {
     //! Driving the app without a window, on a store of its own.
 
-    use std::{cell::RefCell, sync::Arc, thread, time::Duration};
+    use std::{cell::RefCell, f64::consts::TAU, sync::Arc, thread, time::Duration};
 
     use chrono::{TimeDelta, Utc};
     use rune::{AppSpec, ColorScheme, Env, Runtime, TouchPhase, Tx};
-    use traced_core::{gps::GPSFix, recorder::RecordingSummary, track::Track};
+    use traced_core::{
+        gps::GPSFix,
+        recorder::RecordingSummary,
+        track::{Track, TrackBuilder, TrackShape, Waypoint},
+    };
     use uuid::Uuid;
 
     use crate::{prefs::Theme, state::State};
@@ -151,6 +157,18 @@ pub mod test {
         assert_eq!((label.as_str(), y + taller, taller > h), ("Histórico", 895.0, true));
         rt.set_keyboard_inset(300.0);
         assert!(tab(&mut rt).is_none(), "the keyboard takes the tabs' place");
+    }
+
+    /// A loop of some km through `n` points; another shape for each `k`.
+    pub fn winding(n: usize, k: usize) -> TrackBuilder {
+        let points = (0..n).map(|i| {
+            let a = i as f64 / n as f64 * TAU;
+            let r = 0.01 * (1.0 + 0.3 * (a * (3 + k % 4) as f64).sin() + 0.05 * (a * 17.0).cos());
+            Waypoint::new(6.0 + r * a.cos(), 49.5 + 0.65 * r * a.sin())
+        });
+        let points: Vec<_> = points.collect();
+        let track = Track::builder(format!("Track {k}"), TrackShape::Closed { gate: points[0] }).waypoints(points.iter().copied());
+        track.sector_gate_at(points[n / 3]).sector_gate_at(points[2 * n / 3])
     }
 
     /// Saves a recording of `secs` seconds round `track` at 72 km/h.

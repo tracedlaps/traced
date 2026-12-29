@@ -1,5 +1,6 @@
 //! A track drawn on a canvas, in the theme's colours: outline, sectors, gates and travel arrows.
-//! Its lines are worked out once per track; stroke widths are in points whatever the zoom.
+//! Its lines are worked out once per track, no finer than they're seen: Rune works a translucent stroke out again
+//! from every point, whenever it's painted. Stroke widths are in points whatever the zoom.
 
 use std::{
     cell::RefCell,
@@ -7,6 +8,7 @@ use std::{
     sync::{Arc, Weak},
 };
 
+use geo::{LineString, Simplify};
 use rune::{Curve, Cx, El, LineCap, Path, Shape, ShapeGradient, canvas, canvas_with, el};
 use traced_core::track::{LiveStatus, Track};
 
@@ -23,8 +25,26 @@ pub struct Drawing {
     pub layout: Layout,
     pub outline: Path,
     pub sectors: Vec<Path>,
+    /// The outline and sectors as `thumb` draws them.
+    small: (Path, Vec<Path>),
     pub arrows: Vec<Path>,
 }
+
+/// `path` without the points that take it less than `within` metres elsewhere.
+fn simplified(path: &Path, within: f64) -> Path {
+    let mut path = path.clone();
+    for sub in &mut path.subpaths {
+        let line: LineString<f32> = sub.points.iter().map(|&[x, y]| (x, y)).collect();
+        sub.points = line.simplify(within as f32).into_iter().map(|c| [c.x, c.y]).collect();
+    }
+    path
+}
+
+/// How large `thumb` is, and how far its lines may be off: under half a pixel on a phone.
+const THUMB_SIZE: [f32; 2] = [64.0, 48.0];
+const THUMB_OFF: f64 = 0.1;
+/// How far (m) the others' may be off: a fifth of a point at the closest `MapView::Follow` gets.
+const OFF: f64 = 0.1;
 
 /// Stroke widths, and the opacity of the sectors not highlighted. A width of 0 draws nothing.
 struct Strokes {
@@ -84,19 +104,30 @@ impl Drawing {
             let tags = markup.split_inclusive("/>").filter(move |tag| tag.starts_with(&class));
             tags.filter_map(|tag| Some(Path::from_svg(tag.split_once(r#" d=""#)?.1.split_once('"')?.0))).collect::<Vec<_>>()
         };
-        Self { outline: paths("outline").remove(0), sectors: paths("sector"), arrows: paths("arrow"), layout }
+        let all = |paths: &[Path], within| paths.iter().map(|path| simplified(path, within)).collect::<Vec<_>>();
+        let (outline, sectors) = (simplified(&paths("outline")[0], OFF), all(&paths("sector"), OFF));
+        let off = THUMB_OFF / f64::from(Fit::whole(layout.view_box, THUMB_SIZE).scale);
+        Self { small: (simplified(&outline, off), all(&sectors, off)), outline, sectors, arrows: paths("arrow"), layout }
     }
 
     /// Gates are `gate_half` metres either side, or their real size.
-    fn draw(&self, p: &Palette, s: &Strokes, fit: Fit, current: Option<usize>, gate_half: Option<f64>) -> Shape {
+    fn draw(
+        &self,
+        p: &Palette,
+        s: &Strokes,
+        (outline, sectors): (&Path, &[Path]),
+        fit: Fit,
+        current: Option<usize>,
+        gate_half: Option<f64>,
+    ) -> Shape {
         let line = |shape: Shape, path: &Path, width, cap, color| {
             path.subpaths.iter().fold(shape, |shape, sub| {
                 let points: Vec<_> = sub.points.iter().map(|&[x, y]| fit.at((x.into(), y.into()))).collect();
                 shape.stroke_with(points, sub.closed, width, cap, color)
             })
         };
-        let mut shape = line(Shape::new(), &self.outline, s.outline, LineCap::Round, p.line);
-        for (k, sector) in self.sectors.iter().enumerate() {
+        let mut shape = line(Shape::new(), outline, s.outline, LineCap::Round, p.line);
+        for (k, sector) in sectors.iter().enumerate() {
             let color = p.sectors[k % 4].alpha(if current == Some(k) { CURRENT } else { s.faint });
             shape = line(shape, sector, s.sector, LineCap::Butt, color);
         }
@@ -117,17 +148,21 @@ pub fn track_view(p: &'static Palette, track: &Arc<Track>, current: Option<usize
     let view_box @ [_, _, w, h] = d.layout.view_box;
     canvas_with(move |size, _| {
         let fit = Fit::whole(view_box, size);
-        over(d.draw(p, &WHOLE, fit, current, Some(d.layout.gate_half())), fit)
+        over(d.draw(p, &WHOLE, (&d.outline, &d.sectors), fit, current, Some(d.layout.gate_half())), fit)
     })
     .aspect_ratio((w / h) as f32)
     .role("img")
     .label(track.name.clone())
 }
 
-/// `track` small, beside its name.
+/// `track` small, beside its name. Kept as a picture: a swipe fades it, which would have it worked out each frame.
 pub fn thumb(p: &'static Palette, track: &Arc<Track>) -> El {
     let d = Drawing::of(track);
-    canvas_with(move |size, _| d.draw(p, &THUMB, Fit::whole(d.layout.view_box, size), None, None)).size(64.0, 48.0).a11y_hidden()
+    let [w, h] = THUMB_SIZE;
+    canvas_with(move |size, _| d.draw(p, &THUMB, (&d.small.0, &d.small.1), Fit::whole(d.layout.view_box, size), None, None))
+        .size(w, h)
+        .cache()
+        .a11y_hidden()
 }
 
 /// The track being timed, filling its place, with where the run is on it: whole, or following the position
@@ -163,7 +198,9 @@ pub fn live_track(p: &'static Palette, cx: &mut Cx<State>, recorder: &Recorder, 
                 let fit = Fit { scale, origin: [-x as f32 * scale, -y as f32 * scale] };
                 // The track moves under a still dot in the middle, the way opposite the position's.
                 let at = recorder.live.dot.fit(-scale, fit.origin.map(|o| -o), start).smooth_with(glide);
-                let whole = canvas(d.draw(p, &FOLLOW, fit, current, None)).key("track").size(w as f32 * scale, h as f32 * scale);
+                let whole = canvas(d.draw(p, &FOLLOW, (&d.outline, &d.sectors), fit, current, None))
+                    .key("track")
+                    .size(w as f32 * scale, h as f32 * scale);
                 let middle = el().size(0.0, 0.0).child(whole.absolute(0.0, 0.0).live_offset(at)).children(dot(width / 40.0));
                 let edge = canvas_with(|[w, h], _| {
                     let (centre, fade) = ([w / 2.0, h / 2.0], [(0.65, p.bg.alpha(0.0)), (1.0, p.bg)]);
@@ -182,7 +219,13 @@ mod tests {
     use traced_core::gps::GPSFix;
 
     use super::*;
-    use crate::{scenes, test, units::Units};
+    use crate::{
+        recorder::{Kind, Run},
+        scenes,
+        state::Route,
+        test,
+        units::Units,
+    };
 
     #[test]
     fn the_track_glides_under_the_dot_without_a_rebuild() {
@@ -216,5 +259,31 @@ mod tests {
         assert_eq!((first.sectors.len(), first.arrows.is_empty()), (3, false));
         assert!(Rc::ptr_eq(&first, &Drawing::of(&tracks[0].clone())));
         assert!(!Rc::ptr_eq(&first, &Drawing::of(&tracks[1])));
+    }
+
+    /// However many points it has: strokes are worked out from every one.
+    #[test]
+    fn a_long_track_draws_no_more_than_is_seen() {
+        let long = Arc::new(test::winding(5000, 0).build().unwrap());
+        let mut rt = test::app();
+        rt.state.show(Route::Tracks);
+        rt.frame(0.0);
+        let drawn = |rt: &mut rune::Runtime<State>| {
+            rt.invalidate();
+            rt.frame(0.016);
+            rt.frame(0.016);
+            rt.instances.len()
+        };
+        let without = drawn(&mut rt);
+        rt.state.saved_tracks.push(long.clone());
+        let thumb = drawn(&mut rt) - without;
+        assert!((50..600).contains(&thumb), "{thumb}");
+        rt.state.recorder.run = Some(Run::still(Kind::Recording, Some(long)));
+        rt.state.show(Route::Live);
+        for view in [MapView::Overview, MapView::Follow] {
+            rt.state.live_map = view;
+            let live = drawn(&mut rt);
+            assert!((500..5000).contains(&live), "{live}");
+        }
     }
 }

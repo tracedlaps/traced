@@ -20,13 +20,13 @@ use uuid::Uuid;
 use super::lap_chart::{self, Quantity};
 use crate::{
     bg,
-    layout::{Layout, SvgPoint, svg_point},
+    layout::{SvgPoint, svg_point},
     recorder::waypoint,
     scenes::Scene,
     state::{Route, State},
     storage::Storage,
     theme::{self, GAP, MAX_W, PAD_X, Palette, theme},
-    track_view::track_view,
+    track_view::{Drawing, track_view},
     units::{Units, delta, lap_time},
     widgets::{self, icon, icons},
 };
@@ -265,7 +265,8 @@ fn braking_table(p: &Palette, units: Units, zones: &[BrakingZone], pb: &[Braking
 
 /// The track with each braking zone where it was driven, numbered at its braking point, and the PB's braking points as rings.
 fn braking_map(p: &'static Palette, cx: &mut Cx<State>, track: &Arc<Track>, zones: &[BrakingZone], pb: &[BrakingZone]) -> El {
-    let layout = Layout::new(track);
+    let drawing = Drawing::of(track);
+    let layout = &drawing.layout;
     let [x, y, w, h] = layout.view_box;
     // Whole and no taller than 45% of the window: sized here, so the numbers can be placed on it.
     let width = (cx.window_width().min(MAX_W) - 2.0 * PAD_X).min((w / h) as f32 * cx.window_height() * 0.45);
