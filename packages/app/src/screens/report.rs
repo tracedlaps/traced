@@ -21,6 +21,7 @@ use super::lap_chart::{self, Quantity};
 use crate::{
     bg,
     layout::{Layout, SvgPoint, svg_point},
+    recorder::waypoint,
     scenes::Scene,
     state::{Route, State},
     storage::Storage,
@@ -90,7 +91,7 @@ impl Data {
             pb: timed.map_or_else(Default::default, |(t, _)| Driven::new(&storage.best_lap_along(t))),
             path: match session {
                 Some(_) => Vec::new(),
-                None => fixes.iter().map(|f| Waypoint::new(f.longitude, f.latitude)).collect(),
+                None => fixes.iter().copied().map(waypoint).collect(),
             },
         }
     }
@@ -389,33 +390,14 @@ pub const SCENES: &[Scene] = &[("report-six-sectors", |s| {
 pub mod tests {
     use std::{thread, time::Duration};
 
-    use rune::{Runtime, TouchPhase};
+    use rune::Runtime;
 
     use super::*;
     use crate::{
         prefs::Language,
         screens::{results, saved_results},
-        test,
+        test::{self, drag, says},
     };
-
-    /// Whether some text on screen holds `s`.
-    pub fn says(rt: &Runtime<State>, s: &str) -> bool {
-        rt.elements().iter().any(|e| e.text.as_ref().is_some_and(|t| t.contains(s)))
-    }
-
-    /// A finger from `from`, moved `by` over a few frames, then lifted.
-    pub fn drag(rt: &mut Runtime<State>, [x, y]: [f32; 2], [dx, dy]: [f32; 2]) {
-        for i in 0..=7 {
-            let k = i.min(6) as f32 / 6.0;
-            let phase = match i {
-                0 => TouchPhase::Started,
-                7 => TouchPhase::Ended,
-                _ => TouchPhase::Moved,
-            };
-            rt.touch(1, phase, x + dx * k, y + dy * k, rt.clock());
-            rt.frame(0.016);
-        }
-    }
 
     /// The older of two sessions, opened from History in a window `height` tall.
     pub fn opened(height: f32) -> (Runtime<State>, Uuid) {

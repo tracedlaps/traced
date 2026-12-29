@@ -114,7 +114,7 @@ mod tests {
     use super::*;
     use crate::{
         prefs::{Language, Theme},
-        test,
+        test::{self, says},
         units::Units,
     };
 
@@ -123,10 +123,6 @@ mod tests {
         rt.state.show(Route::Settings);
         rt.frame(0.0);
         rt
-    }
-
-    fn shows(rt: &Runtime<State>, what: &str) -> bool {
-        rt.elements().iter().any(|e| e.text.as_ref().or(e.label.as_ref()).is_some_and(|t| t.contains(what)))
     }
 
     fn file(name: &str) -> PickedFile {
@@ -151,7 +147,7 @@ mod tests {
         test::until(&mut rt, |s| s.backup.status.is_some());
         let s = &rt.state;
         assert_eq!((s.units, s.theme, s.saved_tracks.len()), (Units::Imperial, Theme::Light, 1));
-        assert!(shows(&rt, "Cópia restaurada."), "in the backup's language");
+        assert!(says(&rt, "Cópia restaurada."), "in the backup's language");
         fs::remove_file(backup.path).unwrap();
     }
 
@@ -162,7 +158,7 @@ mod tests {
         let mut rt = settings();
         restore(&mut rt.state, notes.clone());
         test::until(&mut rt, |s| s.backup.status.is_some());
-        assert!(shows(&rt, "Backup failed: notes.txt: "));
+        assert!(says(&rt, "Backup failed: notes.txt: "));
         assert_eq!(rt.state.saved_tracks.len(), 2);
         fs::remove_file(notes.path).unwrap();
     }
@@ -171,7 +167,7 @@ mod tests {
     fn the_warning_comes_before_the_file_and_cancels() {
         let mut rt = settings();
         rt.click_by_role("button", "Restore backup");
-        assert!(rt.state.backup.confirm && shows(&rt, "Restoring replaces"));
+        assert!(rt.state.backup.confirm && says(&rt, "Restoring replaces"));
         rt.click_by_role("button", "Cancel");
         assert!(!rt.state.backup.confirm);
     }
@@ -213,6 +209,6 @@ mod tests {
         done(&mut rt.state, Ok(true), "backup-saved");
         rt.invalidate();
         rt.frame(1.1);
-        assert!(shows(&rt, "Backup saved."));
+        assert!(says(&rt, "Backup saved."));
     }
 }

@@ -108,6 +108,7 @@ Lines are cached per `Arc<Track>`, so keep the `Arc`s of `saved_tracks` rather t
 - Updates are checked on launch and when the language shown changes; `State::check_updates` checks again.
   `releases == None` is checking.
 - `units::lap_time(secs)`, `units::delta(TimeDelta)` (signed) are the old app's formats.
+- `Units::track(&track)` is "856 m · 3 sectors", its timed length. In tests: `test::says(&rt, part_of_a_text)`, `test::drag(&mut rt, from, by)`.
 
 ## Colours
 

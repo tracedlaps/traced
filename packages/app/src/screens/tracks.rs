@@ -46,9 +46,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
 }
 
 fn card(s: &State, p: &'static Palette, track: &Arc<Track>, selected: bool) -> El {
-    // What's timed: start to finish, or a lap.
-    let length: f64 = track.sectors().map(|sector| sector.length).sum();
-    let mut about = format!("{} · {}", s.units.length(length), t!("sector-count", count: track.sectors().count()));
+    let mut about = s.units.track(track);
     if let Some((_, best)) = best_lap(&s.recordings, track.uuid) {
         about += &format!(" · {} {}", t!("pb"), lap_time(best.duration().as_seconds_f64()));
     }

@@ -260,11 +260,15 @@ pub fn tag(p: &Palette, s: impl Into<String>) -> El {
     pill(s, theme::tab(), p.muted).fill(p.line)
 }
 
+fn pressable(p: &Palette, label: String, face: El) -> El {
+    el().center().min_h(TOUCH).min_w(TOUCH).role("button").label(label).focus_ring(BORDER, 0.0, p.fg).press_scale(0.95).child(face)
+}
+
 /// A pressable tag, e.g. to remove it: give it a `label` saying so.
 pub fn chip(p: &Palette, s: impl Into<String>) -> El {
     let s = s.into();
     let face = pill(s.clone(), theme::small(), p.fg).fill(p.line).px(10.0).py(4.0);
-    el().center().min_h(TOUCH).min_w(TOUCH).role("button").label(s).focus_ring(BORDER, 0.0, p.fg).press_scale(0.95).child(face)
+    pressable(p, s, face)
 }
 
 /// A `chip` for something not there yet, its outline dashed.
@@ -276,7 +280,7 @@ pub fn suggestion(p: &Palette, s: impl Into<String>) -> El {
         dashes(&Path::from_svg(&d), 1.0, ink)
     });
     let face = pill(s.clone(), theme::small(), ink).px(10.0).py(4.0).child(outline.pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)));
-    el().center().min_h(TOUCH).min_w(TOUCH).role("button").label(s).focus_ring(BORDER, 0.0, p.fg).press_scale(0.95).child(face)
+    pressable(p, s, face)
 }
 
 /// `path` stroked in dashes.

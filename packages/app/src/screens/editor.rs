@@ -181,11 +181,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         _ => t!("hint-gate"),
     };
     let summary = match &ui.built {
-        Ok(track) => {
-            // Start to finish, or a lap: without what leads in and out.
-            let timed: f64 = track.sectors().map(|s| s.length).sum();
-            widgets::small(p, format!("{} · {}", s.units.length(timed), t!("sector-count", count: track.sectors().count())))
-        }
+        Ok(track) => widgets::small(p, s.units.track(track)),
         Err(e) => widgets::error(p, track_error(e, s.units)),
     };
     let sheet = [modes(p, ui), widgets::note(p, hint).font(theme::small()), changes(p, ui), name(p, ui), tag(p, ui)];

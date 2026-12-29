@@ -285,7 +285,10 @@ mod tests {
     use rune::{Runtime, TouchPhase};
 
     use super::*;
-    use crate::{screens::report::tests::drag, state::State, test};
+    use crate::{
+        state::State,
+        test::{self, drag},
+    };
 
     /// The chart scene, its report loaded again as the screen does, and the speed chart's place.
     fn charted(height: f32) -> (Runtime<State>, [f32; 4]) {

@@ -24,7 +24,7 @@ use crate::{
     state::{Route, State},
     storage::{self, Storage},
     theme::{RADIUS, theme},
-    units::lap_time,
+    units::{lap_time, timed},
     widgets::{self, Kind, Press, button, checkbox, error, h1, note},
 };
 
@@ -62,8 +62,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         return widgets::page().child(error(p, t!("track-not-found")));
     };
     let best = best_lap(&s.recordings, id).map(|(_, lap)| lap.duration().as_seconds_f64());
-    // The metres its sectors are timed over.
-    let length = s.units.length(track.sectors().map(|sector| sector.length).sum::<f64>());
+    let length = s.units.length(timed(track));
     let mut stats = vec![(t!("card-length"), length, false), (t!("card-sectors"), track.sectors().count().to_string(), false)];
     stats.extend(best.filter(|_| !ui.without_best).map(|secs| (t!("card-best-lap"), lap_time(secs), true)));
     let face = (id, stats);

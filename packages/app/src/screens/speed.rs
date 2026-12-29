@@ -67,8 +67,8 @@ mod tests {
     use super::*;
     use crate::{
         recorder::Run,
-        screens::{report::tests::drag, tracks},
-        test,
+        screens::tracks,
+        test::{self, drag},
     };
 
     #[test]
