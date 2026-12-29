@@ -37,14 +37,15 @@ class BackgroundPlugin {
     /** Keeps the screen on and, with the location permission, runs [RecordingService] so recording survives a locked phone. */
     fun setRecording(on: Boolean): String =
         guard {
+            RecordingService.wanted = on
             val flag = WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
-            activity.runOnUiThread { if (on) activity.window.addFlags(flag) else activity.window.clearFlags(flag) }
+            // The latest value: an "on" posted from another thread may run after its "off".
+            activity.runOnUiThread { if (RecordingService.wanted) activity.window.addFlags(flag) else activity.window.clearFlags(flag) }
             prefs.edit().putBoolean(RECORDING, on).apply()
-            val service = Intent(activity, RecordingService::class.java)
             if (!on) {
-                activity.stopService(service)
-            } else if (granted(Manifest.permission.ACCESS_FINE_LOCATION)) { // the service's type is location
-                ContextCompat.startForegroundService(activity, service)
+                // It stops itself: `stopService` crashes Traced if it comes before the service is in the foreground.
+                activity.startService(Intent(activity, RecordingService::class.java))
+            } else if (RecordingService.start(activity)) {
                 askNotifications()
             }
             ok(null)
