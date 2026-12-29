@@ -282,7 +282,7 @@ mod tests {
     use rune::{Runtime, TouchPhase};
 
     use super::*;
-    use crate::{state::State, test};
+    use crate::{screens::report::tests::drag, state::State, test};
 
     /// The chart scene, its report loaded again as the screen does, and the speed chart's place.
     fn charted(height: f32) -> (Runtime<State>, [f32; 4]) {
@@ -329,11 +329,7 @@ mod tests {
         let route = *rt.state.route();
         let (x, y) = (x + w / 2.0, y + h / 2.0);
         assert!(y < 1400.0, "on screen");
-        touch(&mut rt, TouchPhase::Started, x, y, 3.0);
-        for i in 1..=6 {
-            touch(&mut rt, TouchPhase::Moved, x, y - 30.0 * i as f32, 3.0 + 0.016 * f64::from(i));
-        }
-        touch(&mut rt, TouchPhase::Ended, x, y - 180.0, 3.4);
+        drag(&mut rt, [x, y], [0.0, -180.0]);
         let chart = rt.elements().into_iter().find(|e| e.label.as_deref() == Some("Speed") && e.role == "img").unwrap();
         assert!(chart.rect[1] < y - h / 2.0 - 50.0, "{:?} {y}", chart.rect);
         assert_eq!(*rt.state.route(), route);

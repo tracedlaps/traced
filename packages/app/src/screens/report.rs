@@ -21,7 +21,6 @@ use super::lap_chart::{self, Quantity};
 use crate::{
     bg,
     layout::{Layout, SvgPoint, svg_point},
-    map,
     scenes::Scene,
     state::{Route, State},
     storage::Storage,
@@ -53,8 +52,8 @@ pub struct Data {
     laps: Vec<Driven>,
     /// The track's best lap.
     pb: Driven,
-    /// Where it went, for a map.
-    pub map: map::View,
+    /// Where it went, without a track: for the map.
+    pub path: Vec<Waypoint>,
 }
 
 /// A lap as driven: (metres past the start gate, value) per fix, and where it braked.
@@ -89,7 +88,10 @@ impl Data {
         Self {
             laps: timed.map_or_else(Vec::new, |(t, laps)| laps.iter().map(|lap| Driven::new(&along_lap(t, lap, fixes))).collect()),
             pb: timed.map_or_else(Default::default, |(t, _)| Driven::new(&storage.best_lap_along(t))),
-            map: map::View { trace: fixes.iter().map(|f| Waypoint::new(f.longitude, f.latitude)).collect(), ..Default::default() },
+            path: match session {
+                Some(_) => Vec::new(),
+                None => fixes.iter().map(|f| Waypoint::new(f.longitude, f.latitude)).collect(),
+            },
         }
     }
 }
@@ -98,14 +100,22 @@ pub fn track_of<'a>(tracks: &'a [Arc<Track>], session: Option<&Session>) -> Opti
     session.and_then(|x| tracks.iter().find(|t| t.uuid == x.track_id))
 }
 
+/// Shows what's been worked out: the numbers in the report, the path on a saved recording's map.
+fn arrived(s: &mut State, data: Data) {
+    s.saved_results.map.trace(data.path.iter().copied());
+    s.report.data = Some(Arc::new(data));
+}
+
 fn load(s: &mut State, fixes: Fixes, session: Option<Session>) {
     let wanted = Arc::new(());
     s.report.wanted = Some(wanted.clone());
     let (storage, track) = (s.storage.clone(), track_of(&s.saved_tracks, session.as_ref()).cloned());
     let work = move || Data::new(&storage, track.as_ref(), session.as_ref(), &fixes);
     bg::run(async move { spawn_blocking(work).await }, move |s, data| {
-        if s.report.wanted.as_ref().is_some_and(|w| Arc::ptr_eq(w, &wanted)) {
-            s.report.data = data.ok().map(Arc::new);
+        if let Ok(data) = data
+            && s.report.wanted.as_ref().is_some_and(|w| Arc::ptr_eq(w, &wanted))
+        {
+            arrived(s, data);
         }
     });
 }
@@ -355,7 +365,7 @@ pub fn show(s: &mut State, route: Route) {
         _ => return,
     };
     let data = Data::new(&s.storage, track_of(&s.saved_tracks, session.as_ref()), session.as_ref(), &fixes);
-    s.report.data = Some(Arc::new(data));
+    arrived(s, data);
 }
 
 pub const SCENES: &[Scene] = &[("report-six-sectors", |s| {
@@ -378,7 +388,7 @@ pub const SCENES: &[Scene] = &[("report-six-sectors", |s| {
 pub mod tests {
     use std::{thread, time::Duration};
 
-    use rune::Runtime;
+    use rune::{Runtime, TouchPhase};
 
     use super::*;
     use crate::{prefs::Language, test};
@@ -386,6 +396,20 @@ pub mod tests {
     /// Whether some text on screen holds `s`.
     pub fn says(rt: &Runtime<State>, s: &str) -> bool {
         rt.elements().iter().any(|e| e.text.as_ref().is_some_and(|t| t.contains(s)))
+    }
+
+    /// A finger from `from`, moved `by` over a few frames, then lifted.
+    pub fn drag(rt: &mut Runtime<State>, [x, y]: [f32; 2], [dx, dy]: [f32; 2]) {
+        for i in 0..=7 {
+            let k = i.min(6) as f32 / 6.0;
+            let phase = match i {
+                0 => TouchPhase::Started,
+                7 => TouchPhase::Ended,
+                _ => TouchPhase::Moved,
+            };
+            rt.touch(1, phase, x + dx * k, y + dy * k, rt.clock());
+            rt.frame(0.016);
+        }
     }
 
     /// The older of two sessions, opened from History in a window `height` tall.

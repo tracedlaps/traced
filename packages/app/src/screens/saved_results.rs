@@ -27,7 +27,7 @@ pub struct Ui {
     /// The track list is open.
     picking: bool,
     error: Option<String>,
-    map: Map,
+    pub map: Map,
 }
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
@@ -48,10 +48,13 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let trim = timed
         .map(|_| widgets::checkbox(p, t!("replay-trim"), !whole).on_press(|s: &mut State| s.saved_results.whole = !s.saved_results.whole));
     // Without a track, where it went; a track's map comes with its braking zones.
-    let path = s.report.data.as_ref().filter(|d| r.session.is_none() && !d.map.trace.is_empty()).map(|d| {
-        let options = Options { locate: false, search: false };
-        let shown = map::map(&ui.map, &d.map, options, |s| &mut s.saved_results.map, |_, _| {});
-        col().key("path").h(cx.window_height() * 0.45).radius(RADIUS).clip_rounded(RADIUS).child(shown)
+    let path = s.report.data.as_ref().filter(|d| !d.path.is_empty()).map(|_| {
+        // The old app's controls: the layer, "My location" and "Fit track".
+        let options = Options { search: false, ..Options::default() };
+        let shown = map::map(p, &ui.map, &map::View::default(), options, |s| &mut s.saved_results.map, |_, _| {});
+        // The map keeps its drags, so a short screen needs some of the page left under it to scroll by.
+        let height = (cx.window_height() * 0.45).min(cx.window_height() - 400.0);
+        col().key("path").h(height).clip_rounded(RADIUS).child(shown)
     });
     let report = report::view(s, cx, Fixes::Saved(id), r.speedometer, r.session.as_ref(), r.g.as_ref());
 
@@ -171,8 +174,67 @@ pub const SCENES: &[Scene] = &[
 
 #[cfg(test)]
 mod tests {
+    use rune::Runtime;
+
     use super::*;
-    use crate::{screens::report::tests::opened, test};
+    use crate::{
+        screens::report::tests::{drag, opened},
+        test,
+    };
+
+    /// Two recordings without a track, along different roads.
+    fn untracked(size: (f32, f32)) -> (Runtime<State>, [Uuid; 2]) {
+        let mut rt = test::app_at(size, true);
+        let ids = [0, 1].map(|i| {
+            let road = rt.state.saved_tracks[i].clone();
+            record(&rt.state.storage, None, drive(&road, day(i as i64), &[1.0])).0
+        });
+        rt.state.recordings = rt.state.storage.recordings();
+        (rt, ids)
+    }
+
+    /// Opens recording `id`: where its map is.
+    fn mapped(rt: &mut Runtime<State>, id: Uuid) -> [f32; 4] {
+        rt.update(|s, _| s.show(Route::SavedResults(id)));
+        test::until(rt, |s| s.report.data.is_some());
+        (0..5).for_each(|_| _ = rt.frame(0.016));
+        map_at(rt)
+    }
+
+    fn map_at(rt: &Runtime<State>) -> [f32; 4] {
+        rt.elements().into_iter().find(|e| e.role == "application").expect("a map").rect
+    }
+
+    /// What's drawn inside the map, but for its tiles: the path, and the controls over it.
+    fn drawn(rt: &mut Runtime<State>, id: Uuid) -> String {
+        let [x, y, w, h] = mapped(rt, id);
+        let inside = |[ix, iy, iw, ih]: [f32; 4]| ix >= x && iy >= y && ix + iw <= x + w && iy + ih <= y + h && iw.max(ih) < 100.0;
+        rt.instances().iter().filter(|i| inside(i.rect)).map(|i| format!("{:?}{:?}", i.rect, i.fill)).collect()
+    }
+
+    #[test]
+    fn each_recording_without_a_track_maps_its_own_path() {
+        let (mut rt, [a, b]) = untracked((412.0, 915.0));
+        let [first, other, again] = [a, b, a].map(|id| drawn(&mut rt, id));
+        assert!(first != other && first == again);
+        rt.frame(0.016);
+        for label in ["Streets", "My location", "Fit track"] {
+            assert!(rt.elements().iter().any(|e| e.label.as_deref() == Some(label)), "{label}");
+        }
+    }
+
+    #[test]
+    fn the_map_keeps_its_drags_and_the_page_scrolls_beside_it() {
+        // The least room there is: a small screen, the note on top.
+        let (mut rt, [a, _]) = untracked((360.0, 640.0));
+        rt.state.recordings.iter_mut().for_each(|r| r.interrupted = true);
+        let [x, y, w, h] = mapped(&mut rt, a);
+        drag(&mut rt, [x + w / 2.0, y + h / 2.0], [0.0, -100.0]);
+        assert_eq!(map_at(&rt)[1], y);
+        // The stats under it.
+        drag(&mut rt, [x + w / 2.0, y + h + 20.0], [0.0, -100.0]);
+        assert!(map_at(&rt)[1] < y - 20.0, "{:?} {y}", map_at(&rt));
+    }
 
     #[test]
     fn deleting_asks_first_and_goes_back_to_history() {
