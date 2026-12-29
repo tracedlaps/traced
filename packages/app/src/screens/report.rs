@@ -193,7 +193,8 @@ fn pace(p: &Palette, s: String, ahead: Option<bool>) -> El {
     widgets::body(p, s).font(theme::tabular(theme::h3())).color(color)
 }
 
-/// Columns as wide as their cells need. With `on`, a tap picks a row, and `shown`'s is filled.
+/// Columns as wide as their cells need, wrapped to fit; still too wide, it scrolls sideways.
+/// With `on`, a tap picks a row, and `shown`'s is filled.
 fn table(
     p: &Palette,
     head: Vec<String>,
@@ -203,7 +204,7 @@ fn table(
 ) -> El {
     let n = head.len();
     let head = head.into_iter().map(|h| widgets::body(p, h).color(p.muted)).collect();
-    let mut grid = col().grid_columns(&vec![GridTrack::auto(); n]);
+    let mut grid = col().w_fit().min_w_frac(1.0).grid_columns(&vec![GridTrack::auto(); n]);
     for (r, cells) in std::iter::once(head).chain(rows).enumerate() {
         let i = r.checked_sub(1);
         let back = col().justify_end().grid_place(0, n, r, 1).child(widgets::rule(p));
@@ -215,7 +216,7 @@ fn table(
             grid = grid.child(hit.on_press(move |s: &mut State| on(s, i)));
         }
     }
-    grid
+    col().scroll_x().scroll_edge_fade(24.0).child(grid)
 }
 
 fn lap_table(p: &Palette, laps: &[Lap], best: Option<&Lap>, g: Option<&GForces>, shown: Option<usize>) -> El {
@@ -391,7 +392,11 @@ pub mod tests {
     use rune::{Runtime, TouchPhase};
 
     use super::*;
-    use crate::{prefs::Language, test};
+    use crate::{
+        prefs::Language,
+        screens::{results, saved_results},
+        test,
+    };
 
     /// Whether some text on screen holds `s`.
     pub fn says(rt: &Runtime<State>, s: &str) -> bool {
@@ -444,18 +449,55 @@ pub mod tests {
         assert!(rt.state.report.data.is_none());
     }
 
+    /// A report in a window 360 points wide.
+    fn narrow(height: f32, scene: Scene, language: Language) -> Runtime<State> {
+        let mut rt = test::app_at((360.0, height), true);
+        scene.1(&mut rt.state);
+        rt.state.language = language;
+        rt
+    }
+
     #[test]
-    fn six_sectors_and_g_fit_360_points() {
-        for language in [Language::English, Language::Portuguese] {
-            let mut rt = test::app_at((360.0, 3000.0), true);
-            SCENES[0].1(&mut rt.state);
-            rt.state.language = language;
-            rt.frame(0.0);
-            // The chart's labels, bare numbers, may overhang, and the tab bar is below.
-            for e in rt.elements().into_iter().filter(|e| e.rect[1] < 2900.0) {
-                let Some(text) = e.text.filter(|t| t.parse::<f32>().is_err()) else { continue };
-                assert!(e.rect[0] >= 0.0 && e.rect[0] + e.rect[2] <= 344.5 && !e.text_cut, "{text}: {:?}", e.rect);
+    fn nothing_passes_the_edges_of_360_points() {
+        let scenes = [SCENES, lap_chart::SCENES, results::SCENES, saved_results::SCENES].concat();
+        for scene in scenes {
+            for language in [Language::English, Language::Portuguese] {
+                let mut rt = narrow(6000.0, scene, language);
+                for scale in [1.0, 1.3, 1.5, 2.0] {
+                    rt.set_system_text_scale(scale);
+                    rt.frame(0.0);
+                    let all = rt.elements();
+                    // The tab bar is below.
+                    for e in all.iter().filter(|e| e.rect[1] < 5800.0) {
+                        let Some(text) = &e.text else { continue };
+                        let [x, _, w, _] = e.rect;
+                        // A table scrolls once enlarged; a distance is centred on its place on the axis.
+                        let scrolls = std::iter::successors(e.parent, |&i| all[i].parent).any(|i| all[i].scroll_axes[0]);
+                        let fits = x >= 15.5 && (x + w <= 344.5 || text.parse::<f32>().is_ok());
+                        assert!((fits || scrolls && scale > 1.2) && !e.text_cut, "{} {scale} {text}: {:?}", scene.0, e.rect);
+                    }
+                }
             }
         }
+    }
+
+    #[test]
+    fn a_wide_table_scrolls_sideways_and_the_page_over_it() {
+        let mut rt = narrow(2000.0, SCENES[0], Language::English);
+        rt.set_system_text_scale(2.0);
+        rt.frame(0.0);
+        let place = |rt: &Runtime<State>, words: &str| {
+            let e = rt.elements().into_iter().find(|e| e.text.as_ref().is_some_and(|t| t.contains(words)));
+            e.unwrap_or_else(|| panic!("no {words}")).rect
+        };
+        let (route, [x, y, ..]) = (*rt.state.route(), place(&rt, "Splits"));
+        drag(&mut rt, [300.0, y + 60.0], [-200.0, 0.0]);
+        let [moved, same, ..] = place(&rt, "Splits");
+        assert!(moved < x - 50.0 && same == y, "{x} {y}: {moved} {same}");
+        let [x, _, w, _] = place(&rt, "Lat g");
+        assert!(x + w <= 344.5, "the last column: {x} {w}");
+        drag(&mut rt, [180.0, y + 60.0], [0.0, -100.0]);
+        assert!(place(&rt, "Splits")[1] < y - 50.0);
+        assert_eq!((*rt.state.route(), rt.state.report.chosen), (route, Some(0)), "no tab swiped to, no lap tapped");
     }
 }

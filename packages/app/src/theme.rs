@@ -210,10 +210,18 @@ pub fn choice() -> TextStyle {
 pub fn tab() -> TextStyle {
     text_style(12.0, 400.0)
 }
-/// A tab's name. Five of them share the width, so it stops growing with the system's text at 1.3.
-pub fn tab_label() -> TextStyle {
-    let size = tab().size.min(15.6);
+/// `size` until the system's text makes it `max`.
+fn capped(size: f32, max: f32) -> TextStyle {
+    let size = (size * TEXT_SCALE.get()).min(max);
     TextStyle::new(size, 400.0).lh(size * 1.4)
+}
+/// A tab's name. Five of them share the width.
+pub fn tab_label() -> TextStyle {
+    capped(12.0, 15.6)
+}
+/// A chart's numbers, which have the room the drawing leaves them.
+pub fn axis() -> TextStyle {
+    tabular(capped(9.5, 11.5))
 }
 /// The speedometer. It's large already: at the system's text size, three digits wouldn't fit beside the g-dial.
 pub fn speed() -> TextStyle {

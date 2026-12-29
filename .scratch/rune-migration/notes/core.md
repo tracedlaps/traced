@@ -101,6 +101,9 @@ Lines are cached per `Arc<Track>`, so keep the `Arc`s of `saved_tracks` rather t
   move by itself. `Live` values glide regardless.
 - The screen is keyed, so the bar appearing above it doesn't reset its focus or scroll.
 - Tab labels stop growing at a text size of 1.3 (`theme::tab_label`): five Portuguese ones don't fit 360 points beyond it.
+- Enlarged, on a small screen: Start and why it was refused stay put, and the rest of Speed and Tracks scrolls. The track list has a
+  scroll of its own only from 32 text sizes of height: over a scroll inside another, a finger moves the inner one only, even at its end.
+- `State::resume` drops a refusal for the permission once that's granted, and starts the capture again if its screen is open.
 - The tab bar gives way to the keyboard. The shell pads the insets: screens don't.
 - Updates are checked on launch and when the language shown changes; `State::check_updates` checks again.
   `releases == None` is checking.
@@ -113,6 +116,8 @@ The launcher icon (`assets/icon.svg`, Android's icon layers) has its own copies.
 
 ## Rune gotchas
 
+- `scroll_x` lays its content out unwrapped. `.w_fit().min_w_frac(1.0)` on the content wraps it first, and scrolls only what's still too wide.
+- `justify_center` in a scroll cuts the top off once it overflows, out of reach: centre in a `.grow(1.0)` column inside it.
 - `Tx::live_only` handlers still commit in debug builds, as a self-check: `rt.check_live_only(false)` in a test counting `stats.commits`.
 - `elements()` gives `rect` with live offsets and `target` without.
 - Closures in `press_if` need the type: `|s: &mut State| ..`.

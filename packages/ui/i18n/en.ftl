@@ -34,13 +34,13 @@ gps-fix = GPS fix · { $source } · { $satellites ->
     [one] 1 satellite
    *[other] { $satellites } satellites
 } · ±{ $accuracy }
-gps-permission-denied = Location permission denied. It's needed to record.
+gps-permission-denied = Traced needs your precise location to record.
 gps-location-disabled = Location is turned off. Turn it on to record.
 gps-unavailable = The GPS isn't available: { $detail }
 gps-no-device = No GPS device found.
 permission-ask = Location permission is asked for on Start
 permission-granted = Location permission granted
-permission-blocked = Location permission is blocked. Allow it in Settings, then Start again.
+permission-blocked = Allow precise location in Settings, then Start again.
 
 ## Background guide
 guide-title = Keep recording with the screen off

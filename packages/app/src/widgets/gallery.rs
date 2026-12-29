@@ -83,10 +83,12 @@ pub fn gallery(s: &State, p: &'static Palette) -> El {
                     .map(|d| icon(d, crate::theme::ICON, p.accent)),
             ),
         )
-        .child(el().h(340.0).child(empty(p, icons::FLAG, t!("no-tracks"), t!("no-tracks-body")).child(button(
+        .child(el().h(340.0).child(empty(
             p,
-            Kind::Primary,
-            t!("add-track"),
-        ))));
+            icons::FLAG,
+            t!("no-tracks"),
+            t!("no-tracks-body"),
+            button(p, Kind::Primary, t!("add-track")),
+        )));
     page().child(content)
 }

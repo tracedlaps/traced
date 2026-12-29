@@ -37,6 +37,8 @@ Every scene snapped dark and light, en and pt, at 412x915 and 360x640, the long 
 
 ## Differences from the old app
 
+- With large text the tables wrap, then scroll sideways (g is the column that goes), a stat's value goes below its name, and the
+  chart's numbers stop growing at 11.5 pt, its left margin 36 rather than 28 so that four digits fit.
 - A wrapped splits line never starts with "·" (no-break space); more than three sectors go two to a line.
 - At 360 pt six sectors with g-forces leave one split a line: tall, nothing clipped.
 

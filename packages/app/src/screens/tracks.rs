@@ -2,14 +2,15 @@
 
 use std::sync::Arc;
 
-use rune::{Cx, El, col, row};
-use traced_core::{timing::best_lap, track::Track};
+use rune::{Cx, El, ScrollSpec, col, row};
+use traced_core::{gps::GpsError, timing::best_lap, track::Track};
 
 use super::speed::start_panel;
 use crate::{
+    platform::Permission,
     scenes::Scene,
     state::{Route, State},
-    theme::{BORDER, Palette, SMALL_GAP, theme},
+    theme::{self, BORDER, Palette, SMALL_GAP, theme},
     track_view::thumb,
     units::lap_time,
     widgets::{self, Kind, icons},
@@ -26,16 +27,22 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let page = widgets::page().child(widgets::h1(p, t!("tracks")));
     let Some(track) = s.saved_tracks.get(s.tracks.selected) else {
         let add = widgets::button(p, Kind::Primary, t!("add-track")).px(24.0).on_press(|s: &mut State| s.push(Route::Import));
-        return page.child(widgets::empty(p, icons::FLAG, t!("no-tracks"), t!("no-tracks-body")).child(add));
+        return page.child(widgets::empty(p, icons::FLAG, t!("no-tracks"), t!("no-tracks-body"), add));
     };
     let cards = s.saved_tracks.iter().enumerate().map(|(i, track)| {
         let selected = i == s.tracks.selected;
         card(s, p, track, selected).on_press(move |s: &mut State| s.tracks.selected = i)
     });
     let go = |label, to| widgets::button(p, Kind::Secondary, label).on_press(move |s: &mut State| s.push(to));
-    page.child(widgets::scroll().gap(SMALL_GAP).children(cards))
+    let [gps, start] = start_panel(s, p, Some(track.clone()));
+    // The list scrolls in the height left. With hardly any, enlarged, all but Start and why it didn't scrolls as one.
+    let list = col().grow(1.0).gap(SMALL_GAP).children(cards);
+    let short = cx.window_height() < 32.0 * theme::body().size;
+    let content = widgets::scroll()
+        .child(if short { list } else { list.min_h(0.0).scroll(ScrollSpec::default()) })
         .child(widgets::equal_row([go(t!("edit-track"), Route::EditTrack(track.uuid)), go(t!("share"), Route::ShareTrack(track.uuid))]))
-        .children(start_panel(s, p, Some(track.clone())))
+        .child(gps);
+    page.child(content).child(start)
 }
 
 fn card(s: &State, p: &'static Palette, track: &Arc<Track>, selected: bool) -> El {
@@ -61,6 +68,10 @@ pub const SCENES: &[Scene] = &[
     ("tracks-empty", |s| {
         s.show(Route::Tracks);
         s.saved_tracks.clear();
+    }),
+    ("tracks-refused", |s| {
+        s.show(Route::Tracks);
+        (s.recorder.permission, s.recorder.refused) = (Some(Permission::Blocked), Some(GpsError::PermissionDenied));
     }),
 ];
 
