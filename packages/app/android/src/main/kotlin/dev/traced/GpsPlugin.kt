@@ -114,9 +114,10 @@ class GpsPlugin {
 
     fun stop(): String =
         guard {
+            // First: beside the GPS turning off after the last removal, it can deadlock Android's location service for good.
+            locationManager.unregisterGnssStatusCallback(gnssCallback)
             if (source == FUSED) fused.removeLocationUpdates(fusedCallback)
             locationManager.removeUpdates(managerListener)
-            locationManager.unregisterGnssStatusCallback(gnssCallback)
             thread?.quitSafely()
             thread = null
             source = null

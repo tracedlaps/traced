@@ -2,13 +2,14 @@
 
 use std::{
     sync::LazyLock,
+    thread,
     time::{Duration, Instant},
 };
 
 use async_stream::stream;
 use futures::stream::BoxStream;
 use tokio::{
-    sync::{Mutex, watch},
+    sync::{Mutex, MutexGuard, watch},
     task::spawn_blocking,
 };
 use traced_core::gps::{FixSource, GPSFix, GpsError, GpsStatus};
@@ -27,7 +28,7 @@ const STATUS_EVERY: u32 = 10;
 const FIX_STALE: Duration = Duration::from_secs(2);
 
 static STATUS: LazyLock<watch::Sender<GpsStatus>> = LazyLock::new(watch::Sender::default);
-/// Held by a running stream, so a new one starts only once the last has stopped the plugin.
+/// Held by a running stream until its stop is done, so a new one starts only once the last has stopped the plugin.
 static SESSION: Mutex<()> = Mutex::const_new(());
 
 /// The device's GPS: the plugin's one session, so every value is the same one.
@@ -55,9 +56,9 @@ impl DeviceGps {
     /// Fixes until dropped. `force_location_manager` (dev) skips Fused.
     pub fn stream(&self, force_location_manager: bool) -> BoxStream<'static, Result<GPSFix, GpsError>> {
         Box::pin(stream! {
-            let _session = SESSION.lock().await;
+            let session = SESSION.lock().await;
             // The guard comes back from the blocking task, so a stream dropped mid-start still stops.
-            let started = spawn_blocking(move || (Stop, start(force_location_manager))).await;
+            let started = spawn_blocking(move || (Stop(Some(session)), start(force_location_manager))).await;
             let (_stop, source) = match started {
                 Ok((stop, Ok(source))) => (stop, source),
                 Ok((_, Err(e))) => {
@@ -137,14 +138,19 @@ fn start(force_location_manager: bool) -> Result<FixSource, GpsError> {
     Ok(Plugin::Gps.call::<StartedDto>("start", &[Arg::Str(&opts)])?.source.into())
 }
 
-/// Stops the plugin when a stream ends or is dropped.
-struct Stop;
+/// Stops the plugin when a stream ends or is dropped: on a thread of its own, as Android may take long
+/// over it, or never answer, and saving the recording mustn't wait for that.
+struct Stop(Option<MutexGuard<'static, ()>>);
 
 impl Drop for Stop {
     fn drop(&mut self) {
-        if let Err(e) = Plugin::Gps.call::<()>("stop", &[]) {
-            warn!("GPS stop: {}", e.detail);
-        }
         STATUS.send_replace(GpsStatus::Searching);
+        let session = self.0.take();
+        thread::spawn(move || {
+            if let Err(e) = Plugin::Gps.call::<()>("stop", &[]) {
+                warn!("GPS stop: {}", e.detail);
+            }
+            drop(session);
+        });
     }
 }
