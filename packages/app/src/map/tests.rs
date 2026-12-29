@@ -158,7 +158,7 @@ fn fits_on_opening_and_from_its_button() {
 fn opens_on_the_location_without_a_track() {
     let mut rt = app();
     // The stub recorder finds none.
-    until(&mut rt, || demo().map.note.as_deref() == Some("Couldn't find your location."));
+    until(&mut rt, || demo().map.note == Some(Note::Lost));
     demo().map.fly(Waypoint::new(5.97, 49.547));
     assert_eq!(demo().map.cam.zoom, CLOSE);
 }
@@ -416,9 +416,9 @@ fn a_found_place_is_flown_to() {
     rt.click_by_role("button", "Foetz, Mondercange, Luxembourg");
     frames(&mut rt, 1);
     assert_eq!((demo().map.cam.center, demo().map.places.len()), (world(found()[1].at), 0));
-    for (reply, note) in [(Ok(vec![]), "No places found."), (Err("no network".to_string()), "Search failed: no network")] {
+    for (reply, note) in [(Ok(vec![]), Note::NoPlaces), (Err("no network".to_string()), Note::Failed("no network".into()))] {
         get(&mut rt.state).found(reply);
-        assert_eq!(demo().map.note.as_deref(), Some(note));
+        assert_eq!(demo().map.note, Some(note));
     }
 }
 
@@ -464,7 +464,7 @@ fn real_services() {
     rt.key(Key::Enter.into());
     until(&mut rt, || !demo().map.places.is_empty());
     println!("{:?}", demo().map.places);
-    bg::run(street_at(demo().map.places[0].at), |_, name| demo().map.note = name);
+    bg::run(street_at(demo().map.places[0].at), |_, name| demo().map.note = name.map(Note::Failed));
     until(&mut rt, || demo().map.note.is_some());
     println!("{:?}", demo().map.note);
     for scene in ["real-satellite", "real-streets"] {
@@ -554,9 +554,9 @@ fn time_frames(n: usize) {
         });
     };
     follow("follow", |m, i| {
-        let at = waypoint(m.drive.borrow().path[i * 10]);
-        m.extend(at);
-        m.follow(Some(at));
+        let path: Vec<_> = m.drive.borrow().path.iter().copied().map(waypoint).collect();
+        m.follow(Some(path[i * 10]));
+        m.draw(path);
     });
     follow("replay", |m, i| m.replay(6000 + i / 6));
 }
