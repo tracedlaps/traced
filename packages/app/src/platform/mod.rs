@@ -42,3 +42,22 @@ pub struct Check {
     pub killed: bool,
     pub notifications: bool,
 }
+
+#[cfg(all(test, not(target_os = "android")))]
+#[path = "android/wire.rs"]
+mod wire;
+
+#[cfg(test)]
+mod tests {
+    use crate::theme::{DARK, LIGHT};
+
+    /// Android draws the launch window before Rust runs, so the background is also a resource.
+    #[test]
+    fn launch_window_is_the_themes_background() {
+        for (dir, palette) in [("values", &LIGHT), ("values-night", &DARK)] {
+            let file = format!("{}/android/src/main/res/{dir}/colors.xml", env!("CARGO_MANIFEST_DIR"));
+            let color = format!(r#"<color name="bg">{}</color>"#, &palette.bg.hex()[..7]);
+            assert!(std::fs::read_to_string(&file).unwrap().contains(&color), "set {color} in {file}");
+        }
+    }
+}

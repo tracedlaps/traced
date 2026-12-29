@@ -143,7 +143,10 @@ The Rune app installs over the Dioxus one and finds everything in place:
 - Edit only the files your spec says you own. If you need something elsewhere, put it in your report.
 - Shell: `cd` is aliased to zoxide, so use absolute paths or `builtin cd`. Rust with Android targets needs
   `export PATH=$(echo ~/.rustup/toolchains/stable-*/bin):$PATH`; `kotlinc` is in `~/.local/opt/kotlinc/bin`, `rune` in `~/.local/bin`.
-- Several agents build at once on 12 cores and 31 GB: `export CARGO_BUILD_JOBS=4`. Build only `-p app`.
+- One cargo build or run at a time on the whole machine, across all agents: more throttles the SSD. Put
+  `/home/pedro/dev/active/traced/.claude/worktrees/one` before every `cargo`, `build-android.sh` and test binary; it waits for
+  the others (run it in the background meanwhile; never nest it). Batch edits, test by filter, the whole suite once at the end.
+  `export CARGO_BUILD_JOBS=4`. Build only `-p app`.
 - Android: only the agent whose spec says so uses the emulator, only the AVD `traced_test`, always `adb -s emulator-5580`.
   Never touch the AVD `Pixel_10` (Pedro's data) or a physical phone.
 - Release signing uses `~/.config/traced/release.jks`; the script reads it. Never print, copy or commit it or its password.
