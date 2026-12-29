@@ -117,7 +117,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
 }
 
 /// The card as the PNG that will be shared, and that PNG decoded to preview it.
-fn render(track: &Track, stats: &[(String, String, bool)]) -> Result<Card, String> {
+fn render(track: &Arc<Track>, stats: &[(String, String, bool)]) -> Result<Card, String> {
     let png = share::card_png(&share::card_svg(track, stats))?;
     // The card is opaque, so its premultiplied pixels are the plain ones.
     let pixmap = Pixmap::decode_png(&png).map_err(|e| e.to_string())?;

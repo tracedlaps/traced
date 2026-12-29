@@ -101,7 +101,7 @@ impl Drawing {
     }
 
     fn new(track: &Track) -> Self {
-        let layout = Layout::new(track);
+        let mut layout = Layout::new(track);
         // `Layout` keeps its paths to itself, but writes them out.
         let markup = layout.markup(None, None);
         let paths = |class: &str| {
@@ -111,6 +111,12 @@ impl Drawing {
         };
         let all = |paths: &[Path], within| paths.iter().map(|path| simplified(path, within)).collect::<Vec<_>>();
         let (outline, sectors) = (simplified(&paths("outline")[0], OFF), all(&paths("sector"), OFF));
+        // `Layout` leaves room round the waypoints, but between them the curve goes further out.
+        let points = outline.subpaths.iter().flat_map(|s| &s.points);
+        let ends = points.fold([f32::MAX, f32::MAX, f32::MIN, f32::MIN], |[a, b, c, d], &[x, y]| [a.min(x), b.min(y), c.max(x), d.max(y)]);
+        let [x0, y0, x1, y1] = ends.map(f64::from);
+        let pad = 0.05 * (x1 - x0).max(y1 - y0);
+        layout.view_box = [x0 - pad, y0 - pad, x1 - x0 + 2.0 * pad, y1 - y0 + 2.0 * pad];
         let off = THUMB_OFF / f64::from(Fit::whole(layout.view_box, THUMB_SIZE).scale);
         Self { small: (simplified(&outline, off), all(&sectors, off)), outline, sectors, arrows: paths("arrow"), layout }
     }
@@ -264,6 +270,17 @@ mod tests {
         assert_eq!((first.sectors.len(), first.arrows.is_empty()), (3, false));
         assert!(Arc::ptr_eq(&first, &Drawing::of(&tracks[0].clone())));
         assert!(!Arc::ptr_eq(&first, &Drawing::of(&tracks[1])));
+    }
+
+    #[test]
+    fn the_curve_between_waypoints_is_in_view() {
+        let d = Drawing::of(&Arc::new(test::winding(5, 0).build().unwrap()));
+        let [x, y, w, h] = d.layout.view_box;
+        for &at in d.outline.subpaths.iter().flat_map(|s| &s.points) {
+            let [px, py] = at.map(f64::from);
+            let room = [px - x, x + w - px, py - y, y + h - py].into_iter().fold(f64::MAX, f64::min);
+            assert!(room > 0.045 * w.max(h), "{room} m at {at:?}");
+        }
     }
 
     /// However many points it has: strokes are worked out from every one.

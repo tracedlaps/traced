@@ -3,12 +3,12 @@
 use std::{cell::Cell, sync::Arc};
 
 use rune::TextEdit;
-use traced_core::{gps::GpsError, store::SavedRecording, track::Track};
+use traced_core::{store::SavedRecording, track::Track};
 use uuid::Uuid;
 
 use crate::{
     bg,
-    platform::{self, Permission, PickedFile},
+    platform::{self, PickedFile},
     prefs::{Choice, Language, MapView, Theme},
     recorder::Recorder,
     screens::{self, *},
@@ -194,7 +194,7 @@ impl State {
     /// Back in front: whatever may have changed meanwhile.
     pub fn resume(&mut self) {
         self.recorder.resume();
-        if self.recorder.permission == Some(Permission::Granted) && matches!(self.recorder.refused, Some(GpsError::PermissionDenied)) {
+        if self.recorder.put_right() {
             self.recorder.refused = None;
             // As on opening it: there's no Start on it.
             if *self.route() == Route::RecordTrack {

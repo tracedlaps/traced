@@ -155,6 +155,9 @@ after one. Pressing Save still takes 60 ms, as anything on the editor does with 
 Simplifying alone left 11 to 22 frames of 2 to 4 ms in each swipe; the cache takes them away. With 40 tracks only the view
 grew, from 0.7 ms to 1.8: the cards out of sight aren't painted, so they aren't virtual.
 
+`Layout::view_box` fits the waypoints, not the curve between them, which was cut off on Live with few waypoints: `Drawing`
+sets it from the curve. The Dioxus app has the same `Layout`, and so likely the same cut.
+
 ## Parity rows
 
 | Row | State | What's left |

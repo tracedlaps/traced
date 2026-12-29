@@ -5,7 +5,7 @@ use std::sync::Arc;
 use resvg::{tiny_skia::Pixmap, usvg};
 use traced_core::track::Track;
 
-use crate::{layout::Layout, theme};
+use crate::{theme, track_view::Drawing};
 
 const W: f64 = 1080.0;
 const H: f64 = 1350.0;
@@ -15,8 +15,9 @@ const MAP: [f64; 4] = [80.0, 190.0, 920.0, 740.0];
 
 /// Portrait (1080×1350) and self-contained, the map's strokes in the map's own units.
 /// `stats` are up to three (label, value, accent) columns, already formatted.
-pub fn card_svg(track: &Track, stats: &[(String, String, bool)]) -> String {
-    let layout = Layout::new(track);
+pub fn card_svg(track: &Arc<Track>, stats: &[(String, String, bool)]) -> String {
+    let drawing = Drawing::of(track);
+    let layout = &drawing.layout;
     let [x, y, w, h] = layout.view_box;
     let [mx, my, mw, mh] = MAP;
     // Map units per card pixel, as the map is fitted into its box.
@@ -96,7 +97,7 @@ mod tests {
     #[test]
     fn presets_render_to_png() {
         for (i, p) in PRESETS.iter().enumerate() {
-            let track = p.track.clone().build().unwrap();
+            let track = Arc::new(p.track.clone().build().unwrap());
             let stats = [("Length", "856 m", false), ("Sectors", "3", false), ("Best lap", "0:52.3", true)]
                 .map(|(l, v, a)| (l.into(), v.into(), a));
             let png = card_png(&card_svg(&track, &stats[..2 + (i == 0) as usize])).unwrap();
