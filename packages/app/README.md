@@ -23,7 +23,8 @@ cargo run -p app -- --tree target/snaps/tree.json --scene settings   # the eleme
 
 ## Change a colour
 
-Edit `src/theme.rs`: `LIGHT`, `DARK` (what it doesn't name it takes from `LIGHT`), `MAP` or `CARD`.
+Edit `src/theme.rs`. The accent is `ACCENT`, one line for the whole app and its share card; other colours with several uses
+are named beside it, the rest are in `LIGHT`, `DARK` (what it doesn't name it takes from `LIGHT`), `MAP` or `CARD`.
 `--scene theme` shows the palette and every widget. No other file may name a colour; a test checks.
 
 ## Android

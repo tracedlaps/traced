@@ -1,6 +1,6 @@
 //! Everything the views read: the data screens share, where the user is, and each screen's own state.
 
-use std::sync::Arc;
+use std::{cell::Cell, sync::Arc};
 
 use rune::TextEdit;
 use traced_core::{store::SavedRecording, track::Track};
@@ -72,6 +72,13 @@ impl Nav {
         *self.0.last_mut().expect("never empty") = r;
     }
 
+    /// `r` in place of every `Live`, which has nothing left to show.
+    fn leave_live(&mut self, r: Route) {
+        self.0.retain(|&was| was != Route::Live);
+        self.0.push(r);
+        self.0.dedup();
+    }
+
     /// Whether there was somewhere to go back to.
     pub fn back(&mut self) -> bool {
         (self.0.len() > 1).then(|| self.0.pop()).is_some()
@@ -93,6 +100,9 @@ pub struct State {
     pub recorder: Recorder,
     /// Newer releases, newest first; `None` while checking.
     pub releases: Option<Result<Vec<Release>, String>>,
+    /// The language of `releases`, and the one the last view was in.
+    pub checked_in: &'static str,
+    pub shown_in: Cell<&'static str>,
     /// A file another app opened, until the editor imports it.
     pub incoming: Option<PickedFile>,
     /// The `theme` scene, shown in place of the app.
@@ -130,8 +140,10 @@ impl State {
             recordings: Vec::new(),
             storage,
             nav: Nav::default(),
-            recorder: Recorder::default(),
+            recorder: Recorder::new(),
             releases: None,
+            checked_in: "",
+            shown_in: Cell::new(""),
             incoming: None,
             gallery: None,
             shell: Default::default(),
@@ -154,6 +166,10 @@ impl State {
             onboarding: Default::default(),
         };
         s.reload();
+        s.leave_capture();
+        if s.recorder.run.is_some() {
+            s.push(Route::Live);
+        }
         s
     }
 
@@ -169,14 +185,9 @@ impl State {
         self.recordings = storage.recordings();
     }
 
-    /// What only the real app does on start, never a test or snapshot.
-    pub fn launch(&mut self) {
-        self.check_updates();
-        self.resume();
-    }
-
     /// Back in front: whatever may have changed meanwhile.
     pub fn resume(&mut self) {
+        self.recorder.resume();
         if let Some(file) = platform::take_incoming() {
             self.incoming = Some(file);
             self.push(Route::Import);
@@ -185,8 +196,13 @@ impl State {
 
     /// Looks for newer releases, their notes in the current language.
     pub fn check_updates(&mut self) {
-        self.releases = None;
-        bg::run(update::check(crate::i18n::lang().into()), |s, releases| s.releases = Some(releases));
+        let lang = crate::i18n::lang();
+        (self.releases, self.checked_in) = (None, lang);
+        bg::run(update::check(lang), move |s, releases| {
+            if s.checked_in == lang {
+                s.releases = Some(releases);
+            }
+        });
     }
 
     /// Sets and saves a preference.
@@ -214,6 +230,11 @@ impl State {
         self.enter();
     }
 
+    pub fn leave_live(&mut self, r: Route) {
+        self.nav.leave_live(r);
+        self.enter();
+    }
+
     /// Whether it went anywhere: `false` on the first screen.
     pub fn back(&mut self) -> bool {
         let went = self.nav.back();
@@ -232,6 +253,8 @@ impl State {
 
     /// A screen starts afresh each time it's entered.
     fn enter(&mut self) {
+        self.recorder.refused = None;
+        self.leave_capture();
         match *self.route() {
             Route::History => self.history = Default::default(),
             Route::SavedResults(_) => {

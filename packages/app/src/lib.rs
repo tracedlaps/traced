@@ -35,6 +35,10 @@ use crate::{state::State, storage::Storage};
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     theme::set_text_scale(cx.system_text_scale());
     i18n::apply(s.language, cx.system_languages());
+    if s.shown_in.replace(i18n::lang()) != i18n::lang() {
+        s.recorder.show(s.units);
+        bg::post().wake(); // `poll` checks for updates in it
+    }
     let p = theme::theme(s, cx);
     cx.foreground(p.fg);
     let screen = match s.gallery {
@@ -54,7 +58,7 @@ pub fn spec() -> AppSpec<State> {
     }
 }
 
-/// Tests, and snapshot or script runs (any `--flag`), never touch the user's data or the network.
+/// Tests, and snapshot or script runs (any `--flag`), never touch the user's data, the network or the phone.
 fn tooling() -> bool {
     cfg!(test) || std::env::args().any(|a| a.starts_with("--"))
 }
@@ -66,13 +70,18 @@ fn init() -> State {
 fn setup(s: &mut State, waker: Waker) {
     bg::set_waker(waker);
     if !tooling() {
-        s.launch();
+        s.resume();
     }
 }
 
 /// Before each frame: whether anything came in that the view must be rebuilt for.
 fn poll(s: &mut State, _now: f64, _tx: &mut Tx) -> bool {
-    bg::drain(s)
+    let arrived = bg::drain(s);
+    // On launch, and again when the language changes.
+    if s.checked_in != s.shown_in.get() && !tooling() {
+        s.check_updates();
+    }
+    s.recorder.poll(s.units) || arrived
 }
 
 /// Android's back arrives as Escape; unhandled, the app goes to the background.
@@ -108,6 +117,25 @@ pub mod test {
 
     pub fn app_at(size: (f32, f32), dark: bool) -> Runtime<State> {
         rune::App::new(crate::spec()).headless_runtime(size, Env::new(dark, 1.0))
+    }
+
+    #[test]
+    fn follows_the_system_while_open() {
+        let mut rt = app();
+        rt.state.show(crate::state::Route::Speed);
+        let tab = |rt: &mut Runtime<State>| {
+            rt.frame(0.0);
+            rt.elements().into_iter().find(|e| e.role == "tab").map(|e| (e.label.unwrap(), e.rect))
+        };
+        let (label, [_, y, _, h]) = tab(&mut rt).unwrap();
+        assert_eq!((label.as_str(), y + h), ("History", 915.0));
+        rt.set_languages(["pt-PT"]);
+        rt.set_system_text_scale(1.5);
+        rt.set_safe_area([30.0, 0.0, 20.0, 0.0]);
+        let (label, [_, y, _, taller]) = tab(&mut rt).unwrap();
+        assert_eq!((label.as_str(), y + taller, taller > h), ("Histórico", 895.0, true));
+        rt.set_keyboard_inset(300.0);
+        assert!(tab(&mut rt).is_none(), "the keyboard takes the tabs' place");
     }
 
     /// Frames until `done`, for work on other threads.
