@@ -75,8 +75,10 @@ pub fn button(p: &Palette, kind: Kind, label: impl Into<String>) -> El {
         Kind::Stop => (p.stop, p.stop, p.on_accent),
         Kind::Link => (CLEAR, CLEAR, p.muted),
     };
+    // Rune draws a border inside the box, CSS outside the padding: add it back where `main.css` has both.
     let (style, padding) = match kind {
         Kind::Link => (theme::body(), SMALL_GAP),
+        Kind::Secondary => (theme::button(), GAP + BORDER),
         _ => (theme::button(), GAP),
     };
     el().center()
@@ -175,7 +177,7 @@ pub fn input(p: &Palette, edit: &TextEdit, placeholder: impl Into<String>, get: 
         .placeholder(placeholder.clone(), p.muted)
         .label(placeholder)
         .min_h(TOUCH)
-        .padding(12.0)
+        .padding(12.0 + BORDER)
         .radius(RADIUS)
         .border(BORDER, p.line)
         .on_edit(get)
@@ -272,7 +274,7 @@ pub fn dashes(path: &Path, width: f32, color: Color) -> Shape {
 
 /// A bordered box, its border accent when `selected`.
 pub fn card(p: &Palette, selected: bool) -> El {
-    col().px(GAP).py(12.0).radius(RADIUS).border(BORDER, if selected { p.accent } else { p.line })
+    col().px(GAP + BORDER).py(12.0 + BORDER).radius(RADIUS).border(BORDER, if selected { p.accent } else { p.line })
 }
 
 /// One of `icons`, `size` points square.
