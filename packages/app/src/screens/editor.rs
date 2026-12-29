@@ -207,7 +207,7 @@ pub fn over_sheet(p: &Palette, map: El, sheet: impl IntoIterator<Item = El>) -> 
 
 /// A sheet's, less tall.
 pub fn button(p: &Palette, kind: Kind, label: String) -> El {
-    widgets::button(p, kind, label).padding(SMALL_GAP + BORDER)
+    widgets::face(p, kind, label, theme::choice(), SMALL_GAP)
 }
 
 /// Side by side, as wide as each other while their words fit, else on more lines.

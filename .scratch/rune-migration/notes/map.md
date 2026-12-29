@@ -5,9 +5,8 @@ Branch `rune-map`. All of it is in `packages/app/src/map/`, plus the keys `map` 
 ## What a host does
 
 ```rust
-// lib.rs's `poll`, once `rune-core` and `rune-map` are merged: without it nothing flings, glides, follows or retries.
-let moved = map::poll(s, now, tx);          // after `bg::drain`, and on every call: not behind a `||`
-s.recorder.poll(s.units) || arrived || moved
+// In lib.rs's `poll`: without it nothing flings, glides, follows or retries.
+let moved = map::poll(s, now, tx);          // after `s.recorder.poll`, and on every call: not behind a `||`
 
 pub struct Ui { map: Map, .. }                       // `Map::default()` again each time the screen opens: it fits once
 map::map(p, &ui.map, &view, Options::default(), get, on)   // fills its parent; `get: fn(&mut State) -> &mut Map`
@@ -18,7 +17,7 @@ MapEvent::{TapMap(at), TapMarker(i), Drag(i, to), Insert(i, at)}   // a drag is 
 
 // What moves is set on the `Map`, not in `View`:
 m.trace(path)        // replaces the path and fits it
-m.extend(p)          // a fix more
+m.draw(path)         // the path driven so far, without fitting it
 m.follow(Some(p))    // the dot glides there, the map with it until panned; None removes it
 m.replay(passed)     // the dot glides along `trace`'s path; the part ahead is faint
 
