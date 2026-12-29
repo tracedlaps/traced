@@ -29,6 +29,8 @@ resvg = { version = "0.48.1", default-features = false, features = ["text"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "0.21"
+async-stream = "0.3"
+tracing-subscriber = { workspace = true }
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
 dirs = "7.0.0"
