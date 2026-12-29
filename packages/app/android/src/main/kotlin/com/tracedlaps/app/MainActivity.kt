@@ -7,6 +7,7 @@ import dev.rune.RuneActivity
 import dev.traced.BackgroundPlugin
 import dev.traced.GpsPlugin
 import dev.traced.ImuPlugin
+import dev.traced.RecordingService
 import dev.traced.StoragePlugin
 
 /** Rune's window, and what the plugins need an activity for: dialogs, their answers, and files opened with Traced. */
@@ -25,6 +26,12 @@ class MainActivity : RuneActivity() {
         }
         if (savedInstanceState == null) StoragePlugin.receive(this, intent)
         super.onCreate(savedInstanceState)
+    }
+
+    /** Android refuses the service to an app that was just left: a recording gets it on return. */
+    override fun onResume() {
+        super.onResume()
+        if (RecordingService.wanted) runCatching { RecordingService.start(this) }
     }
 
     /** Rust takes the file on resume. */
