@@ -152,3 +152,36 @@ pub mod background {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+        thread,
+    };
+
+    use super::*;
+
+    #[test]
+    fn fetch_reads_text_and_says_when_offline() {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/en.md", server.local_addr().unwrap());
+        let served = thread::spawn(move || {
+            let (mut stream, _) = server.accept().unwrap();
+            let mut request = [0; 1024];
+            let n = stream.read(&mut request).unwrap();
+            stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nhi").unwrap();
+            String::from_utf8_lossy(&request[..n]).into_owned()
+        });
+        assert_eq!(futures::executor::block_on(run(url)), Ok("hi".into()));
+        assert!(served.join().unwrap().contains(USER_AGENT));
+        // The server is gone: the connection is refused.
+        assert_eq!(futures::executor::block_on(run("http://127.0.0.1:1/".into())), Err(OFFLINE.into()));
+    }
+
+    /// `fetch` on the app's runtime.
+    async fn run(url: String) -> Result<String, String> {
+        crate::bg::spawn(fetch(url)).await.unwrap()
+    }
+}

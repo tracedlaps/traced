@@ -295,3 +295,39 @@ pub fn empty(p: &Palette, d: &str, title: impl Into<String>, about: impl Into<St
         .child(words(title, theme::strong(), p.fg))
         .child(note(p, about))
 }
+
+#[cfg(test)]
+mod tests {
+    use rune::{Cx, Env, Ime, Runtime};
+
+    use super::*;
+    use crate::{prefs::Theme, storage::Storage};
+
+    fn view(s: &State, _: &mut Cx<State>) -> El {
+        let p = &theme::DARK;
+        let off = button(p, Kind::Primary, "off").press_if(false, |s: &mut State| s.onboarded = true);
+        col()
+            .child(off)
+            .child(choices(p, [(Theme::Light, "light".into())], s.theme, State::choose))
+            .child(select(p, &["a".into(), "b".into()], 0, true, |s, pick| s.onboarded = pick == Some(1)))
+            .child(input(p, s.gallery.as_ref().unwrap(), "name", |s| s.gallery.as_mut().unwrap()))
+    }
+
+    #[test]
+    fn controls_answer_presses_and_typing() {
+        let mut state = State::new(Storage::memory());
+        state.gallery = Some(TextEdit::default());
+        let mut rt = Runtime::new(state, view, (400.0, 600.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        rt.click_by_role("button", "off");
+        assert!(!rt.state.onboarded);
+        rt.click_by_role("button", "b");
+        assert!(rt.state.onboarded);
+        rt.click_by_role("button", "light");
+        assert_eq!(rt.state.theme, Theme::Light);
+        rt.click_by_role("textbox", "name");
+        rt.ime(Ime::Commit("Kart".into()));
+        rt.frame(0.1);
+        assert_eq!(rt.state.gallery.as_ref().unwrap().text, "Kart");
+    }
+}
