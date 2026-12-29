@@ -7,10 +7,11 @@ use std::{
     time::Duration,
 };
 
+use futures::{FutureExt, channel::oneshot};
 use rune::{App, AppSpec, Cx, Env, Ime, Key, Runtime, TouchPhase, WheelEvent, encode_png_rgba8, tooling::HeadlessStepperConfig};
 
 use super::*;
-use crate::{draft::Draft, prefs::Language, theme::theme, tracks::PRESETS, widgets};
+use crate::{draft::Draft, prefs::Language, state::Route, test, theme::theme, tracks::PRESETS, widgets};
 
 /// What the app's `State` will hold once screens show maps.
 #[derive(Default)]
@@ -437,6 +438,70 @@ fn a_found_place_is_flown_to() {
         get(&mut rt.state).found(reply);
         assert_eq!(demo().map.note, Some(note));
     }
+}
+
+/// `reply` comes once the editor that asked was left, for another track or altogether.
+fn late<T: Send + 'static>(reply: fn() -> T, done: fn(&mut Map, T)) {
+    let track = Route::EditTrack(PRESETS[0].track.uuid());
+    let shown = |rt: &mut Runtime<State>| {
+        // Pushing it again would start it afresh.
+        if *rt.state.route() != track {
+            rt.update(|s, _| s.push(track));
+        }
+        frames(rt, 3);
+        let m = &rt.state.editor.map;
+        (m.cam, m.note.clone(), m.places.len())
+    };
+    let clean = {
+        let mut rt = test::app();
+        rt.state.show(Route::Tracks);
+        shown(&mut rt)
+    };
+    for left_for in [track, Route::Tracks] {
+        let mut rt = test::app();
+        let (answer, answered) = oneshot::channel();
+        rt.update(|s, _| {
+            s.show(Route::NewTrack);
+            ask(s, |s| &mut s.editor.map, answered.map(move |_| reply()), done);
+            s.push(left_for);
+        });
+        frames(&mut rt, 3);
+        answer.send(()).unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        frames(&mut rt, 3);
+        assert_eq!(shown(&mut rt), clean, "{left_for:?}");
+    }
+}
+
+#[test]
+fn a_late_reply_moves_no_other_map() {
+    late(|| lap(1).next(), Map::located);
+    late(|| None, Map::located);
+    late(|| Ok(found()), Map::found);
+}
+
+/// The bare map on Live, at `size`.
+fn replay(size: (f32, f32), language: Language) -> Runtime<State> {
+    let mut rt = test::app_at(size, true);
+    rt.state.language = language;
+    crate::screens::live::SCENES.iter().find(|(name, _)| *name == "live-replay-untimed").unwrap().1(&mut rt.state);
+    frames(&mut rt, 5);
+    rt
+}
+
+#[test]
+fn a_short_maps_buttons_leave_the_dot_in_view() {
+    let mut rt = replay((360.0, 640.0), Language::Portuguese);
+    let clear = |rt: &Runtime<State>| {
+        let shown = rt.elements();
+        let rect = |name: &str| shown.iter().find(|e| [&e.key, &e.label].into_iter().flatten().any(|n| n == name)).unwrap().rect;
+        let ([_, top, ..], [_, dot, _, h], [_, buttons, ..]) = (rect("map"), rect("me"), rect("Ruas"));
+        dot >= top && dot + h <= buttons
+    };
+    assert!(clear(&rt), "followed");
+    rt.click_by_role("button", "Ajustar à pista");
+    frames(&mut rt, 2);
+    assert!(clear(&rt), "fitted");
 }
 
 fn found() -> Vec<Place> {

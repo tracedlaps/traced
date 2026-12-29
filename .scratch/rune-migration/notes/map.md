@@ -36,6 +36,8 @@ Without `search`, "Finding your location…" and "not found" show in the box's p
 
 - The view is laid out for the camera `base`, 160 pt past each edge. `Map::cam` moves off it through two `Live` values; past the margin or
   half a zoom level it's laid out again (`place`).
+- "My location" and searches go through `ask`: a reply counts only for the map that asked, and only if it's its latest request.
+- Without a search box the buttons' height is `Camera::covered`: following and fitting use the part above them.
 - `poll` keeps the shown map in a thread-local that `map()` sets on each build, so a screen that was left stops asking for frames.
 - Lines are in world coordinates, worked out once per `Arc<Track>`. `stroke` drops what's out of view or within half a point of straight:
   a 12 000-point path went from about 12 900 drawn pieces to 1 850, everything on the map included.

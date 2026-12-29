@@ -21,6 +21,8 @@ m.draw(path)                // `Map`: the path driven so far, without fitting it
 
 - `Ui` lives in `State`, so rotation, theme, language and text size leave the edits alone. Leaving the route drops them without asking, as
   the old editor did.
+- Saving, deleting and closing go through `leave`, which takes the editor off the way back: Back then leads to what was before it. The old
+  app did so for an import or a capture only; a new or saved track opened again.
 - An import or a capture *replaces* its route by `NewTrack`: back goes to where it came from. `State::enter` had reset `import::Ui` anyway.
 - `built` is worked out once per draft, not per view; its `Arc` is what the map keeps its drawing by.
 - Saving and deleting run off the UI thread, since the store times every recording on the track again; the buttons are off meanwhile.

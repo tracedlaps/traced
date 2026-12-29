@@ -37,11 +37,13 @@ pub struct Camera {
     pub center: World,
     pub zoom: f64,
     pub size: [f32; 2],
+    /// How much of the bottom buttons cover: `center` is in the middle of the rest.
+    pub covered: f32,
 }
 
 impl Default for Camera {
     fn default() -> Self {
-        Self { center: world(Waypoint::new(0.0, 30.0)), zoom: 2.0, size: [0.0; 2] }
+        Self { center: world(Waypoint::new(0.0, 30.0)), zoom: 2.0, size: [0.0; 2], covered: 0.0 }
     }
 }
 
@@ -51,12 +53,17 @@ impl Camera {
         TILE * self.zoom.exp2()
     }
 
+    /// Without what's covered.
+    fn free(&self) -> [f32; 2] {
+        [self.size[0], self.size[1] - self.covered]
+    }
+
     pub fn screen(&self, w: World) -> [f32; 2] {
-        [0, 1].map(|i| ((w[i] - self.center[i]) * self.scale()) as f32 + self.size[i] / 2.0)
+        [0, 1].map(|i| ((w[i] - self.center[i]) * self.scale()) as f32 + self.free()[i] / 2.0)
     }
 
     pub fn world(&self, p: [f32; 2]) -> World {
-        [0, 1].map(|i| self.center[i] + f64::from(p[i] - self.size[i] / 2.0) / self.scale())
+        [0, 1].map(|i| self.center[i] + f64::from(p[i] - self.free()[i] / 2.0) / self.scale())
     }
 
     pub fn pan(&mut self, d: [f32; 2]) {
@@ -73,7 +80,8 @@ impl Camera {
 
     pub fn fit(&mut self, [a, b]: [World; 2]) {
         self.center = lerp(a, b, 0.5);
-        let zoom = |i: usize| (f64::from(self.size[i] - 96.0).max(32.0) / (b[i] - a[i]).max(1e-9) / TILE).log2();
+        let free = self.free().map(|s| f64::from((s - 96.0).max(s / 2.0)));
+        let zoom = |i: usize| (free[i] / (b[i] - a[i]).max(1e-9) / TILE).log2();
         self.zoom = zoom(0).min(zoom(1)).clamp(2.0, 18.0);
     }
 
@@ -120,7 +128,7 @@ mod tests {
         let q = waypoint(world(p));
         assert!((p.x() - q.x()).abs() < 1e-9 && (p.y() - q.y()).abs() < 1e-9);
 
-        let mut cam = Camera { center: world(p), zoom: 16.0, size: [390.0, 500.0] };
+        let mut cam = Camera { center: world(p), zoom: 16.0, size: [390.0, 500.0], covered: 100.0 };
         let base = cam;
         let (at, under) = ([100.0, 400.0], cam.world([100.0, 400.0]));
         cam.zoom_at(1.3, at);
@@ -145,5 +153,9 @@ mod tests {
         assert!((p[0] - 48.0).abs() < 0.1 && (q[0] - 364.0).abs() < 0.1, "{p:?} {q:?}");
         cam.fit([b[0]; 2]);
         assert_eq!(cam.zoom, 18.0);
+        (cam.size, cam.covered) = ([320.0, 227.0], 112.0);
+        cam.fit(b);
+        let [y, z] = b.map(|w| cam.screen(w)[1]);
+        assert!(y > 20.0 && z < 95.0, "above the buttons: {y} to {z}");
     }
 }
