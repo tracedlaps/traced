@@ -4,6 +4,7 @@ members = [
   "packages/ui",
   "packages/web",
   "packages/mobile",
+  "packages/app",
   "packages/api",
   "packages/traced_core",
   "packages/traced_cli",
@@ -18,6 +19,9 @@ dioxus = { version = "0.7.1" }
 thiserror = "2.0.20"
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+# Rune is pre-release: one pinned revision for the app, its Kotlin host included.
+rune = { git = "https://github.com/anomalyco/rune", rev = "1278374fff561979dca99913f53e0e71ef933fdb" }
+rune-i18n = { git = "https://github.com/anomalyco/rune", rev = "1278374fff561979dca99913f53e0e71ef933fdb" }
 
 
 # workspace
@@ -32,3 +36,20 @@ changelog = { path = "packages/changelog" }
 # Drop it once Dioxus depends on tao >= 0.37.
 [patch.crates-io]
 tao = { path = "vendor/tao" }
+
+# The Rune app's release build; web and Dioxus builds keep the default profiles.
+[profile.app-release]
+inherits = "release"
+lto = "thin"
+codegen-units = 1
+
+# Rune is unusably slow unoptimised; only the app depends on these.
+[profile.dev.package]
+rune = { opt-level = 2 }
+rune-core = { opt-level = 2 }
+rune-el = { opt-level = 2 }
+rune-gpu = { opt-level = 2 }
+rune-host = { opt-level = 2 }
+rune-layout = { opt-level = 2 }
+rune-shape = { opt-level = 2 }
+rune-text = { opt-level = 2 }
