@@ -12,7 +12,7 @@ pub struct Ui { map: Map, .. }                       // `Map::default()` again e
 map::map(p, &ui.map, &view, Options::default(), get, on)   // fills its parent; `get: fn(&mut State) -> &mut Map`
 
 View { points, classes, closed, midpoints, overlay } // the draft; changing it needs a rebuild
-Options { locate, search }                           // both true
+Options { locate, search }                           // both true; `locate` is only about opening, "My location" always shows
 MapEvent::{TapMap(at), TapMarker(i), Drag(i, to), Insert(i, at)}   // a drag is told once, when lifted
 
 // What moves is set on the `Map`, not in `View`:
@@ -30,7 +30,7 @@ Differs from `00-shared.md`: `map` also takes the palette and the view's `trace`
 The map keeps its drags from a parent with `claims_drag_axis(true)` and `touch_drag_axis(true)`, as Core's shell has, and from a scrolling
 page: tested under such a parent of its own, not under the shell. Don't use `on_edge_drag` over it.
 
-`Options { search: false, locate: true }` shows no "Finding your location…": the note sits under the search box.
+Without `search`, "Finding your location…" and "not found" show in the box's place. The old map hid them with the box.
 
 ## How it works
 

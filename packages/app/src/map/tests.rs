@@ -164,6 +164,23 @@ fn opens_on_the_location_without_a_track() {
 }
 
 #[test]
+fn a_bare_map_still_finds_the_location_and_says_so() {
+    demo().options = Options { locate: false, search: false };
+    let mut rt = app();
+    frames(&mut rt, 10);
+    assert_eq!(demo().map.note, None, "not by itself");
+    rt.click_by_role("button", "My location");
+    until(&mut rt, || demo().map.note == Some(Note::Lost));
+    for note in [Note::Lost, Note::Finding] {
+        demo().map.note = Some(note.clone());
+        rt.update(|_, _| ());
+        frames(&mut rt, 2);
+        rt.click_by_role("button", &note.text());
+        assert_eq!(demo().map.note, None, "pressed away");
+    }
+}
+
+#[test]
 fn a_finger_pans_without_rebuilding_and_the_fling_stops() {
     preset();
     let mut rt = app();

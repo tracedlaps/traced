@@ -76,7 +76,7 @@ pub struct Map {
     note: Option<Note>,
 }
 
-/// What's said under the search box. Its words are the language's, whichever it is by then.
+/// What's said under the search box, or in its place. Its words are the language's, whichever it is by then.
 #[derive(Clone, Debug, PartialEq)]
 enum Note {
     Finding,
@@ -155,7 +155,7 @@ pub enum MapEvent {
 
 #[derive(Clone, Copy)]
 pub struct Options {
-    /// The "My location" button; also opens on the location when there's nothing to fit.
+    /// Opens on the location when there's nothing to fit. Its button always shows.
     pub locate: bool,
     /// The place search box.
     pub search: bool,
@@ -451,7 +451,7 @@ pub fn map(p: &'static Palette, m: &Map, v: &View, o: Options, get: Get, on: fn(
     if m.cam.size == [0.0; 2] {
         return view;
     }
-    view.child(world_view(p, m, v, get, on)).children(o.search.then(|| search_box(p, m, get))).child(buttons(p, m, o, around, get)).child(
+    view.child(world_view(p, m, v, get, on)).child(search_box(p, m, o.search, get)).child(buttons(p, m, around, get)).child(
         text(m.layer.attribution())
             .font(theme::tab())
             .color(p.map.attribution_fg)
@@ -569,7 +569,8 @@ fn float(p: &Palette, e: El) -> El {
     e.radius(RADIUS).fill(p.bg).shadow(2.0, 8.0, p.shadow)
 }
 
-fn search_box(p: &Palette, m: &Map, get: Get) -> El {
+/// Where to `search`, over what it found and the note.
+fn search_box(p: &Palette, m: &Map, search: bool, get: Get) -> El {
     let input = widgets::input(p, &m.query, t!("search-place"), |_| unreachable!())
         .on_edit(move |s: &mut State| &mut get(s).query)
         .enter_key_hint(EnterKeyHint::Search)
@@ -612,10 +613,10 @@ fn search_box(p: &Palette, m: &Map, get: Get) -> El {
     });
     let rows = places.enumerate().flat_map(|(i, row)| (i > 0).then(|| widgets::rule(p)).into_iter().chain([row]));
     let list = (!m.places.is_empty()).then(|| float(p, col()).key("places").clip_rounded(RADIUS).children(rows));
-    col().gap(4.0).pin(Some(12.0), Some(12.0), Some(12.0), None).child(input).children(note).children(list)
+    col().gap(4.0).pin(Some(12.0), Some(12.0), Some(12.0), None).children(search.then_some(input)).children(note).children(list)
 }
 
-fn buttons(p: &Palette, m: &Map, o: Options, around: Option<[World; 2]>, get: Get) -> El {
+fn buttons(p: &Palette, m: &Map, around: Option<[World; 2]>, get: Get) -> El {
     let button = |label: String| {
         let words = text(label.clone()).font(theme::text_style(14.4, 600.0)).color(p.on_accent);
         float(p, el()).fill(p.accent).center().min_h(TOUCH).px(14.0).role("button").label(label).press_scale(0.97).child(words)
@@ -635,6 +636,6 @@ fn buttons(p: &Palette, m: &Map, o: Options, around: Option<[World; 2]>, get: Ge
             m.lay_out();
             m.place();
         }))
-        .children(o.locate.then(|| button(t!("my-location")).on_press(move |s: &mut State| find_me(s, get))))
+        .child(button(t!("my-location")).on_press(move |s: &mut State| find_me(s, get)))
         .children(fit.then(|| button(t!("fit-track")).on_press(move |s: &mut State| _ = get(s).fit(around))))
 }
