@@ -7,8 +7,8 @@ use crate::{
     platform::{self, PickedFile},
     scenes::Scene,
     state::{Route, State},
-    theme::{SMALL_GAP, theme},
-    widgets::{Kind, Press, button, error, h2, note, section},
+    theme::{GAP, theme},
+    widgets::{self, Kind, Press, button, error, icons, note},
 };
 
 #[derive(Default)]
@@ -25,26 +25,24 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let (p, ui) = (theme(s, cx), &s.backup);
     // Restoring would pull a running recording's row out from under it.
     let can_restore = !ui.busy && !s.recorder.busy();
-    let secondary = |label| button(p, Kind::Secondary, label);
-    let restore = if ui.confirm {
-        vec![
-            error(p, t!("restore-warning")),
-            button(p, Kind::Stop, t!("restore-choose")).press_if(can_restore, choose),
-            secondary(t!("cancel")).press_if(true, |s: &mut State| s.backup.confirm = false),
-        ]
-    } else {
-        vec![secondary(t!("restore-backup")).press_if(can_restore, |s: &mut State| s.backup.confirm = true)]
-    };
-    section(p)
-        .child(h2(p, t!("backup")))
-        .child(note(p, t!("backup-note")))
-        .child(secondary(t!("export-backup")).press_if(!ui.busy, export))
+    let restore = widgets::link(p, icons::UNDO, t!("restore-backup"), t!("restore-about"));
+    let warning = ui.confirm.then(|| {
+        col()
+            .gap(12.0)
+            .pb(GAP)
+            .child(error(p, t!("restore-warning")))
+            .child(button(p, Kind::Danger, t!("restore-choose")).press_if(can_restore, choose))
+            .child(button(p, Kind::Secondary, t!("cancel")).press_if(true, |s: &mut State| s.backup.confirm = false))
+    });
+    let said = ui.status.as_ref().map(|status| match status {
+        Ok(done) => note(p, i18n::tr(done)),
+        Err(e) => error(p, t!("backup-failed", error: e)),
+    });
+    col()
+        .child(widgets::link(p, icons::SHARE, t!("export-backup"), t!("backup-about")).press_if(!ui.busy, export))
+        .child(restore.press_if(can_restore, |s: &mut State| s.backup.confirm = true))
         // A column of its own, so that what comes after keeps its place.
-        .child(col().gap(SMALL_GAP).children(restore))
-        .children(ui.status.as_ref().map(|status| match status {
-            Ok(done) => note(p, i18n::tr(done)),
-            Err(e) => error(p, t!("backup-failed", error: e)),
-        }))
+        .child(col().children(warning).children(said.map(|said| said.pb(GAP))))
 }
 
 fn export(s: &mut State) {

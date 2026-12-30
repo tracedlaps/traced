@@ -9,7 +9,7 @@ use uuid::Uuid;
 use crate::{
     bg,
     platform::{self, PickedFile},
-    prefs::{Choice, Language, MapView, Theme},
+    prefs::{Choice, Language, Theme},
     recorder::Recorder,
     screens::{self, *},
     storage::Storage,
@@ -22,6 +22,8 @@ use crate::{
 pub enum Route {
     History,
     SavedResults(Uuid),
+    /// Lap by lap: a recording, or the session just stopped.
+    Laps(Option<Uuid>),
     Speed,
     Tracks,
     ShareTrack(Uuid),
@@ -40,11 +42,11 @@ impl Route {
     pub fn tab(self) -> Option<Route> {
         use Route::*;
         match self {
-            History | SavedResults(_) => Some(History),
+            History | SavedResults(_) | Laps(Some(_)) => Some(History),
             Tracks | ShareTrack(_) => Some(Tracks),
             Import | NewTrack | RecordTrack | EditTrack(_) => Some(Import),
             Speed | Settings => Some(self),
-            Results | Live => None,
+            Results | Laps(None) | Live => None,
         }
     }
 }
@@ -92,7 +94,6 @@ pub struct State {
     pub units: Units,
     pub language: Language,
     pub theme: Theme,
-    pub live_map: MapView,
     /// Whether the welcome is done.
     pub onboarded: bool,
     pub saved_tracks: Vec<Arc<Track>>,
@@ -137,7 +138,6 @@ impl State {
             units: Units::load(&storage),
             language: Language::load(&storage),
             theme: Theme::load(&storage),
-            live_map: MapView::load(&storage),
             onboarded: false,
             saved_tracks: Vec::new(),
             recordings: Vec::new(),
@@ -183,7 +183,6 @@ impl State {
         self.units = Units::load(storage);
         self.language = Language::load(storage);
         self.theme = Theme::load(storage);
-        self.live_map = MapView::load(storage);
         self.onboarded = storage.setting("onboarded").as_deref() == Some("1");
         self.saved_tracks = storage.tracks();
         let tracks = self.saved_tracks.clone();
@@ -274,6 +273,8 @@ impl State {
                 self.saved_results = Default::default();
                 (self.results, self.report, self.lap_chart) = Default::default();
             }
+            // It shows what the results it was opened from have loaded.
+            Route::Laps(_) => self.lap_chart = Default::default(),
             Route::Speed => self.speed = Default::default(),
             Route::Tracks => self.tracks = Default::default(),
             Route::ShareTrack(_) => self.share = Default::default(),

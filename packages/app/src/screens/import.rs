@@ -1,6 +1,6 @@
 //! The Editor tab: draw a track, record one, import another app's export, or pick a saved one.
 
-use rune::{Cx, El, col, el};
+use rune::{Cx, El, col, el, row};
 use traced_core::track::import::{self, ImportError};
 
 use super::editor;
@@ -10,8 +10,9 @@ use crate::{
     platform::{self, PickedFile},
     scenes::Scene,
     state::{Route, State},
-    theme::{SMALL_GAP, theme},
-    widgets::{self, Kind, Press},
+    theme::{BORDER, GAP, SMALL_GAP, theme},
+    track_view::thumb,
+    widgets::{self, Press, icons},
 };
 
 #[derive(Default)]
@@ -28,14 +29,35 @@ enum Error {
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let p = theme(s, cx);
-    let content = widgets::scroll()
-        .child(widgets::button(p, Kind::Primary, t!("create-track")).on_press(|s: &mut State| s.push(Route::NewTrack)))
+    let option = |main: bool, d, name: String, about| {
+        let (fill, ink, soft) = if main { (p.accent, p.on_accent, p.on_accent) } else { (p.card, p.fg, p.muted) };
+        let words = col().grow(1.0).min_w(0.0).gap(2.0);
+        let words = words.child(widgets::h2(p, &name).color(ink)).child(widgets::small(p, about).color(soft));
+        row()
+            .items_center()
+            .gap(GAP)
+            .min_h(if widgets::wide(cx) { 72.0 } else { 92.0 })
+            .px(18.0)
+            .py(12.0)
+            .radius(16.0)
+            .fill(fill)
+            .role("button")
+            .label(name)
+            .press_scale(0.98)
+            .focus_ring(BORDER, BORDER, p.fg)
+            .child(widgets::icon(d, 32.0, ink))
+            .child(words)
+            .child(widgets::icon(icons::FORWARD, 20.0, ink))
+    };
+    let options = col()
+        .gap(10.0)
+        .child(option(true, icons::MAP, t!("create-track"), t!("create-track-about")).on_press(|s: &mut State| s.push(Route::NewTrack)))
         // The recorder runs one thing at a time.
         .child(
-            widgets::button(p, Kind::Secondary, t!("record-track"))
+            option(false, icons::RECORD, t!("record-track"), t!("record-track-about"))
                 .press_if(!s.recorder.busy(), |s: &mut State| s.push(Route::RecordTrack)),
         )
-        .child(widgets::button(p, Kind::Secondary, t!("import-file")).on_press(|_: &mut State| {
+        .child(option(false, icons::FILE, t!("import-a-file"), t!("import-about")).on_press(|_: &mut State| {
             open(async {
                 match platform::pick_file().await {
                     Ok(Some(file)) => read(file).map(Some),
@@ -43,7 +65,19 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                     Err(e) => Err(Error::Io(e)),
                 }
             })
-        }))
+        }));
+    let saved = (!s.saved_tracks.is_empty()).then(|| {
+        let tracks = s.saved_tracks.iter().map(|t| {
+            let (id, about) = (t.uuid, widgets::small(p, s.units.track(t)));
+            let row = widgets::item(p, thumb(p, t), &t.name, vec![about], widgets::icon(icons::FORWARD, 18.0, p.muted));
+            row.on_press(move |s: &mut State| s.push(Route::EditTrack(id)))
+        });
+        col().child(widgets::h2(p, t!("edit-saved-track")).pb(SMALL_GAP)).children(tracks)
+    });
+    let wide = widgets::wide(cx);
+    let (below, beside) = if wide { (None, saved) } else { (saved, None) };
+    let content = widgets::scroll()
+        .child(options)
         .children(s.import.error.as_ref().map(|e| {
             widgets::error(
                 p,
@@ -54,14 +88,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             )
             .key("error")
         }))
-        .children((!s.saved_tracks.is_empty()).then(|| {
-            let tracks = s.saved_tracks.iter().map(|t| {
-                let id = t.uuid;
-                let card = widgets::card(p, false).role("button").label(t.name.as_str()).child(widgets::body(p, &t.name));
-                card.on_press(move |s: &mut State| s.push(Route::EditTrack(id)))
-            });
-            widgets::section(p).child(widgets::h2(p, t!("edit-saved-track"))).child(col().gap(SMALL_GAP).children(tracks))
-        }))
+        .children(below.map(|saved| saved.mt(SMALL_GAP)))
         // Another app's file, once per file.
         .children(s.incoming.as_ref().map(|file| {
             el().key(file.path.to_string_lossy()).on_mount(|s: &mut State, _| {
@@ -70,7 +97,11 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                 }
             })
         }));
-    widgets::page().child(widgets::h1(p, t!("editor"))).child(content)
+    let title = widgets::h1(p, t!("editor"));
+    if wide {
+        return widgets::sides(1.0, col().gap(12.0).child(title).child(content), widgets::scroll().children(beside));
+    }
+    widgets::page().child(title).child(content)
 }
 
 /// Opens what's `read` in the editor, unless the screen was left meanwhile.

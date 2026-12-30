@@ -18,12 +18,21 @@ pub fn gallery(s: &State, p: &'static Palette) -> El {
         ("stop", p.stop),
         ("ahead", p.ahead),
         ("behind", p.behind),
+        ("fastest", p.fastest),
+        ("track", p.track),
+        ("top speed", p.top_speed),
+        ("card", p.card),
     ];
-    let sectors = p.sectors.iter().enumerate().map(|(k, &c)| swatch(&format!("S{}", k + 1), c));
     let buttons = |enabled: bool| {
         equal_row(
-            [(Kind::Primary, t!("start")), (Kind::Secondary, t!("cancel")), (Kind::Stop, t!("stop")), (Kind::Link, t!("skip"))]
-                .map(|(kind, label)| button(p, kind, label).press_if(enabled, |_: &mut State| {})),
+            [
+                (Kind::Primary, t!("start")),
+                (Kind::Secondary, t!("cancel")),
+                (Kind::Stop, t!("stop")),
+                (Kind::Danger, t!("delete-track")),
+                (Kind::Link, t!("skip")),
+            ]
+            .map(|(kind, label)| button(p, kind, label).press_if(enabled, |_: &mut State| {})),
         )
     };
     let number = |style, value: &str, color| text(value.to_string()).font(style).color(color);
@@ -31,17 +40,18 @@ pub fn gallery(s: &State, p: &'static Palette) -> El {
     let options = [t!("no-track"), t!("choose-track")];
     let content = scroll()
         .child(h1(p, t!("theme")))
-        .child(row().flex_wrap().gap(8.0).children(colours.map(|(n, c)| swatch(n, c))).children(sectors))
-        .child(number(crate::theme::speed(), "87", p.fg))
+        .child(row().flex_wrap().gap(8.0).children(colours.map(|(n, c)| swatch(n, c))))
+        .child(number(crate::theme::fixed(84.0, 700.0), "87", p.fg))
         .child(
             row()
                 .flex_wrap()
                 .gap(GAP)
                 .items_end()
-                .child(number(crate::theme::clock(), "1:12.8", p.fg))
-                .child(number(crate::theme::split(), "−0.42", p.ahead))
-                .child(number(crate::theme::split(), "+1.30", p.behind)),
+                .child(number(crate::theme::number(68.0, 700.0), "1:12.8", p.fg))
+                .child(number(crate::theme::number(28.0, 600.0), "−0.42", p.ahead))
+                .child(number(crate::theme::number(28.0, 600.0), "+1.30", p.behind)),
         )
+        .child(gauge(p, None, Units::of(s), 240.0))
         .child(row().gap(GAP).children(s.saved_tracks.iter().map(|t| thumb(p, t))))
         .child(h2(p, t!("backup")))
         .child(body(p, t!("backup-note")))
@@ -61,14 +71,16 @@ pub fn gallery(s: &State, p: &'static Palette) -> El {
                 .gap(8.0)
                 .items_center()
                 .child(tag(p, "karting"))
+                .child(award(p, t!("pb")))
                 .child(chip(p, "trike ×"))
                 .child(suggestion(p, "+ speedtrike")),
         )
         .child(card(p, true).child(body(p, "Mondercange ACL Karting")).child(small(p, t!("sector-count", count: 3usize))))
         .child(card(p, false).child(body(p, "Descida de Provisende")).child(small(p, t!("no-recordings"))))
-        .child(
-            section(p).child(stats(p, [(t!("stat-top"), Units::of(s).speed(25.6)), (t!("stat-distance"), Units::of(s).distance(2100.0))])),
-        )
+        .child(section(p).child(stats(
+            p,
+            [(t!("stat-top"), text(Units::of(s).speed(25.6))), (t!("stat-distance"), text(Units::of(s).distance(2100.0)))],
+        )))
         .child(bullets(p, [t!("guide-step-settings"), t!("guide-step-battery")]))
         .child(reasons(p, [(icons::FLAG, t!("safety-track")), (icons::SHIELD, t!("safety-responsibility"))]))
         .child(
@@ -79,7 +91,7 @@ pub fn gallery(s: &State, p: &'static Palette) -> El {
         )
         .child(
             row().gap(GAP).children(
-                [icons::BELL, icons::BACK, icons::WARNING, icons::NO_ENTRY, icons::SHIELD, icons::CHECK, icons::CHEVRON]
+                [icons::BELL, icons::UNDO, icons::WARNING, icons::NO_ENTRY, icons::SHIELD, icons::CHECK, icons::CHEVRON]
                     .map(|d| icon(d, crate::theme::ICON, p.accent)),
             ),
         )

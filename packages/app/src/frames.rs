@@ -14,7 +14,6 @@ use uuid::Uuid;
 
 use crate::{
     draft::Draft,
-    prefs::{Choice, MapView},
     recorder::{Kind, Run},
     screens::{
         editor,
@@ -173,12 +172,7 @@ fn changes_of_screen() {
     });
     b.stepper.state_mut().start(Some(track));
     b.run(120, |_, _| {});
-    for view in [MapView::Overview, MapView::Follow] {
-        b.stepper.state_mut().choose(view);
-        b.stepper.runtime_mut().invalidate();
-        b.run(10, |_, _| {});
-        b.time(&format!("Live, {}", view.label()), 120, |_, _| {});
-    }
+    b.time("Live", 120, |_, _| {});
 }
 
 /// The map as a finger moves it: in the editor, then under a drive being recorded, then under an hour's replay.

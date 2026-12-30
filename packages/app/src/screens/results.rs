@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use rune::{Cx, El};
+use rune::{Cx, El, col};
 
 use super::report::{self, Fixes, day, drive, record};
 use crate::{
@@ -22,8 +22,17 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         return widgets::page().key("finishing").child(widgets::body(p, why));
     };
     let fixes = Fixes::Stopped(summary.clone());
-    let report = report::view(s, cx, fixes, summary.speedometer, summary.session.as_ref(), summary.g.as_ref());
-    widgets::page().child(widgets::h1(p, t!("results"))).child(widgets::scroll().child(report))
+    let session = summary.session.as_ref();
+    let wide = widgets::wide(cx);
+    let [best, laps, figures] = report::view(s, p, fixes, summary.speedometer, session, summary.g.as_ref(), report::best_size(wide));
+    let name = report::track_of(&s.saved_tracks, session).map_or_else(|| t!("speedometer"), |t| t.name.clone());
+    let title = col().child(widgets::title(p, name)).child(widgets::small(p, t!("results")));
+    let top = widgets::top(p, title, None);
+    if wide && laps.is_some() {
+        let first = col().gap(12.0).child(top).child(widgets::scroll().children(best).children(figures));
+        return widgets::sides(1.0, first, widgets::scroll().children(laps));
+    }
+    widgets::page().child(top).child(widgets::scroll().children([best, laps, figures].into_iter().flatten()))
 }
 
 pub const SCENES: &[Scene] = &[

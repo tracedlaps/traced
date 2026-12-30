@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use rune::{Cx, El, LiveText, row, text};
+use rune::{Cx, El, LiveText, col, row, text};
 use traced_core::{
     gps::{GPSFix, GpsError},
     track::Waypoint,
@@ -18,7 +18,7 @@ use crate::{
     recorder::{self, Run, refusal, waypoint},
     scenes::Scene,
     state::{Route, State},
-    theme::{self, theme},
+    theme::{self, GAP, theme},
     widgets::{self, Kind, Press},
 };
 
@@ -54,7 +54,7 @@ fn map(s: &mut State) -> &mut Map {
     }
     if !ui.stopping {
         let driven = s.recorder.run.as_ref().map_or(0.0, |run| run.speed.distance_m);
-        ui.distance.set(format!(" · {}", s.units.length(driven)));
+        ui.distance.set(s.units.length(driven));
     }
     &mut ui.map
 }
@@ -73,18 +73,20 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             .then(|| button(p, Kind::Secondary, t!("open-settings")).on_press(|s: &mut State| s.recorder.open_settings()));
         [widgets::error(p, refusal(e)), buttons([again].into_iter().chain(settings))]
     });
-    let number = |value| text("").font(theme::small()).color(p.muted).live_text_reflow(value);
-    let status = row().flex_wrap().child(number(&recorder.live.status)).child(number(&ui.distance));
+    let driven = text("").font(theme::number_to(52.0, 700.0, 64.0)).color(p.fg).live_text_reflow(&ui.distance);
+    let about = col().grow(1.0).min_w(0.0).gap(2.0).child(widgets::small(p, t!("driven-so-far")));
+    let about = about.child(super::live::gps(p, &recorder.live, &recorder.live.status));
+    let status = row().flex_wrap().items_center().gaps(4.0, GAP).child(driven).child(about.flex_basis(150.0));
     let traced = recorder.run.as_ref().is_some_and(|run| run.trace.len() >= 2);
     let actions = buttons([
-        button(p, Kind::Primary, t!("stop")).press_if(traced && !ui.stopping, stop),
         button(p, Kind::Secondary, t!("cancel")).press_if(!ui.stopping, |s: &mut State| s.push(Route::Import)),
+        button(p, Kind::Stop, t!("stop")).press_if(traced && !ui.stopping, stop),
     ]);
-    let hint = hint.map(|hint| widgets::note(p, hint).font(theme::small()));
+    let hint = hint.map(|hint| widgets::body(p, hint));
     let options = Options { locate: false, ..Options::default() };
     let map = map::map(p, &ui.map, &View::default(), options, map, |_, _| {});
-    let sheet = hint.into_iter().chain(refused).chain([status, actions]);
-    over_sheet(p, map, sheet).key("capture").on_mount(|s: &mut State, _| s.start_capture())
+    let sheet = [status].into_iter().chain(hint).chain(refused).chain([actions]);
+    over_sheet(p, crate::widgets::wide(cx), map, sheet).key("capture").on_mount(|s: &mut State, _| s.start_capture())
 }
 
 fn stop(s: &mut State) {
@@ -172,6 +174,21 @@ mod tests {
         rt.key(Key::Escape.into());
         frame(&mut rt);
         assert_eq!(*rt.state.route(), Route::Import);
+    }
+
+    #[test]
+    fn turning_the_phone_goes_on_with_the_same_drive() {
+        let mut rt = test::app();
+        rt.state.show(Route::RecordTrack);
+        test::until(&mut rt, |s| s.recorder.run.is_some() && !s.recorder.starting);
+        let clock = |rt: &Runtime<State>| rt.state.recorder.run.as_ref().unwrap().trace.len();
+        test::until(&mut rt, |s| s.recorder.run.as_ref().unwrap().trace.len() >= 2);
+        for size in [(915.0, 412.0), (412.0, 915.0)] {
+            let was = clock(&rt);
+            rt.set_viewport(size, 1.0);
+            frame(&mut rt);
+            assert!(!rt.state.recorder.starting && clock(&rt) >= was, "{size:?}");
+        }
     }
 
     #[test]

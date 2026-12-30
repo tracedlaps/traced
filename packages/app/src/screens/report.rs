@@ -1,10 +1,10 @@
-//! What a session came to, live or saved: its stats, laps, where the chosen one braked, and its charts.
+//! What a session came to, live or saved: its best lap, all of them, and its figures; `laps` shows more of each.
 //! The fixes are read and the braking found once, off the UI thread; the rest shows meanwhile.
 
-use std::{f64::consts::TAU, sync::Arc};
+use std::{f64::consts::TAU, rc::Rc, sync::Arc};
 
 use chrono::{DateTime, TimeDelta, Utc};
-use rune::{Cx, El, GridTrack, LineCap, Path, Tx, col, el, row, text};
+use rune::{El, GridTrack, LineCap, Path, Tx, canvas_with_live, col, el, row, text};
 use tokio::task::spawn_blocking;
 use traced_core::{
     braking::{BrakingZone, braking_zones},
@@ -12,12 +12,12 @@ use traced_core::{
     imu::{GForces, GPeaks},
     recorder::RecordingSummary,
     speedometer::SpeedometerSnapshot,
-    timing::{along_lap, best_lap},
-    track::{Boundary, Lap, Session, Track, TrackShape, Waypoint},
+    timing::{Pace, along_lap, best_lap, paces, previous_best},
+    track::{Boundary, Completed, Lap, Session, Track, TrackShape, Waypoint},
 };
 use uuid::Uuid;
 
-use super::lap_chart::{self, Quantity};
+use super::{lap_chart::Reading, laps};
 use crate::{
     bg,
     layout::{SvgPoint, svg_point},
@@ -25,18 +25,18 @@ use crate::{
     scenes::Scene,
     state::{Route, State},
     storage::Storage,
-    theme::{self, GAP, MAX_W, PAD_X, Palette, theme},
+    theme::{self, Palette, SMALL_GAP},
     track_view::{Drawing, track_view},
-    units::{Units, delta, lap_time},
+    units::{Units, delta, lap_time, sector_time},
     widgets::{self, icon, icons},
 };
 
 #[derive(Default)]
 pub struct Ui {
     /// The lap tapped.
-    chosen: Option<usize>,
+    pub chosen: Option<usize>,
     /// The reply awaited: one for a screen since left matches nothing.
-    wanted: Option<Arc<()>>,
+    pub wanted: Option<Arc<()>>,
     pub data: Option<Arc<Data>>,
 }
 
@@ -50,9 +50,9 @@ pub enum Fixes {
 /// What's worked out from a session's fixes.
 pub struct Data {
     /// Each lap; none without a track.
-    laps: Vec<Driven>,
+    pub laps: Vec<Driven>,
     /// The track's best lap.
-    pb: Driven,
+    pub pb: Driven,
     /// Where it went, without a track: for the map.
     pub path: Vec<Waypoint>,
 }
@@ -121,126 +121,175 @@ fn load(s: &mut State, fixes: Fixes, session: Option<Session>) {
     });
 }
 
-pub fn view(s: &State, cx: &mut Cx<State>, fixes: Fixes, speed: SpeedometerSnapshot, session: Option<&Session>, g: Option<&GForces>) -> El {
-    let (p, units) = (theme(s, cx), s.units);
-    let laps = session.map_or(&[][..], Session::laps);
-    let track = track_of(&s.saved_tracks, session);
-    let best = session.and_then(|x| best_lap(&s.recordings, x.track_id)).map(|(_, lap)| lap);
-    // The fastest clean lap until one is tapped.
-    let shown = s
-        .report
-        .chosen
-        .filter(|&i| i < laps.len())
-        .or_else(|| (0..laps.len()).filter(|&i| !laps[i].gps_gap).min_by_key(|&i| laps[i].duration()));
-    // The shown lap, and the best to compare it with unless it is the best.
-    let driven = s
-        .report
-        .data
-        .as_deref()
-        .zip(shown)
-        .and_then(|(data, i)| Some((i, data.laps.get(i)?, best.filter(|&b| *b != laps[i]).map(|_| &data.pb))));
-    let pb_zones = driven.and_then(|(.., pb)| pb).map_or(&[][..], |pb| &pb.zones);
+/// Loads what's worked out once shown.
+pub fn loading(el: El, fixes: Fixes, session: Option<&Session>) -> El {
+    let session = session.cloned();
+    el.on_mount(move |s: &mut State, tx: &mut Tx| {
+        tx.live_only();
+        load(s, fixes.clone(), session.clone());
+    })
+}
 
-    let mut stats = vec![
+/// The size of the best lap's time.
+pub fn best_size(wide: bool) -> f32 {
+    if wide { 76.0 } else { 104.0 }
+}
+
+/// The clean lap to show first: the fastest.
+pub fn fastest(laps: &[Lap]) -> Option<usize> {
+    (0..laps.len()).filter(|&i| !laps[i].gps_gap).min_by_key(|&i| laps[i].duration())
+}
+
+/// The best lap (or that there's none), its time `size` tall, all of them, and the session's figures.
+pub fn view(
+    s: &State,
+    p: &'static Palette,
+    fixes: Fixes,
+    speed: SpeedometerSnapshot,
+    session: Option<&Session>,
+    g: Option<&GForces>,
+    size: f32,
+) -> [Option<El>; 3] {
+    let units = s.units;
+    let laps = session.map_or(&[][..], Session::laps);
+    let (of, new) = match &fixes {
+        Fixes::Stopped(summary) => (format!("{:p}", Arc::as_ptr(summary)), true),
+        Fixes::Saved(id) => (id.to_string(), false),
+    };
+    let mut figures = vec![
         (t!("stat-top"), units.speed(speed.top_speed_ms)),
         (t!("stat-avg"), units.speed(speed.average_speed_ms)),
         (t!("stat-distance"), units.distance(speed.distance_m)),
         (t!("stat-time"), lap_time(speed.elapsed.as_secs_f64())),
     ];
     if let Some(GForces { peaks, .. }) = g {
-        stats.extend([
-            (t!("g-braking"), format!("{:.2} g", peaks.braking)),
-            (t!("g-accelerating"), format!("{:.2} g", peaks.accelerating)),
-            (t!("g-lateral"), format!("{:.2} g · {:.2} g", peaks.left, peaks.right)),
-        ]);
+        let peaks = [
+            (t!("short-braking"), peaks.braking),
+            (t!("short-accelerating"), peaks.accelerating),
+            (t!("short-left"), peaks.left),
+            (t!("short-right"), peaks.right),
+        ];
+        figures.extend(peaks.map(|(name, g)| (name, format!("{g:.2} g"))));
     }
-    let of = match &fixes {
-        Fixes::Stopped(summary) => format!("{:p}", Arc::as_ptr(summary)),
-        Fixes::Saved(id) => id.to_string(),
+    let figures = widgets::figures(p, 4, 18.0, figures.into_iter().map(|(name, value)| (name, text(value).wrap())));
+    let to = match fixes {
+        Fixes::Stopped(_) => None,
+        Fixes::Saved(id) => Some(id),
     };
-    let owned = session.cloned();
-    let mut report = col()
-        .key(format!("report-{of}-{:?}", session.map(|x| x.track_id)))
-        .gap(GAP)
-        .on_mount(move |s: &mut State, tx: &mut Tx| {
-            tx.live_only();
-            load(s, fixes.clone(), owned.clone());
-        })
-        .child(widgets::stats(p, stats))
-        .children((session.is_some() && laps.is_empty()).then(|| widgets::body(p, t!("no-completed-laps"))))
-        .children(best.filter(|&b| laps.contains(b)).map(|_| widgets::h3(p, t!("personal-best")).color(p.accent)))
-        .children((!laps.is_empty()).then(|| lap_table(p, laps, best, g, shown)))
-        .children(track.map(|t| braking_map(p, cx, t, driven.map_or(&[][..], |(_, lap, _)| &lap.zones), pb_zones)));
-    if let Some((i, lap, pb)) = driven {
-        let chart = |quantity| lap_chart::view(p, units, &s.lap_chart, quantity, i + 1, lap, pb);
-        report = report
-            .children([Quantity::Speed, Quantity::Elevation].into_iter().filter_map(chart))
-            .child(widgets::h2(p, t!("braking-zones", lap: i + 1)))
-            .child(match lap.zones.is_empty() {
-                true => widgets::body(p, t!("no-braking-zones")),
-                false => braking_table(p, units, &lap.zones, pb_zones),
-            });
-    }
-    report
+    let figures = loading(figures.key(format!("figures-{of}-{:?}", session.map(|x| x.track_id))), fixes, session);
+    let none = (session.is_some() && laps.is_empty()).then(|| widgets::body(p, t!("no-completed-laps")));
+    let best = none.or_else(|| hero(s, p, session?, new, size));
+    [best, session.filter(|_| !laps.is_empty()).map(|x| lap_table(s, p, x, to)), Some(figures)]
 }
 
-fn cell(p: &Palette, s: impl Into<String>) -> El {
-    widgets::body(p, s).font(theme::tabular(theme::body()))
+/// The best lap of `session`, against the track's best, or the one before if it is that.
+fn hero(s: &State, p: &Palette, session: &Session, new: bool, size: f32) -> Option<El> {
+    let laps = session.laps();
+    let i = fastest(laps)?;
+    let lap = &laps[i];
+    let best = best_lap(&s.recordings, session.track_id).map(|(_, lap)| lap);
+    let is_best = best == Some(lap);
+    let other = if is_best { previous_best(&s.recordings, session.track_id, laps) } else { best };
+    let title = if matches!(session.completed, Completed::Run(_)) { t!("run") } else { t!("best-lap-n", n: i + 1) };
+    let award = is_best.then(|| widgets::award(p, if new { t!("new-personal-best") } else { t!("personal-best-short") }));
+    let title = row()
+        .flex_wrap()
+        .justify_between()
+        .items_center()
+        .gap(SMALL_GAP)
+        .min_h(24.0)
+        .child(text(title).font(theme::label()).color(p.muted).wrap().shrink())
+        .children(award);
+    let time = theme::number_to(size, 700.0, 112.0).tracking(-0.02 * size).lh(0.846 * size);
+    let time = text(lap_time(lap.duration().as_seconds_f64())).font(time).color(p.fg);
+    let against = other.map(|other| {
+        let on = widgets::small(p, t!("on-time", time: lap_time(other.duration().as_seconds_f64())));
+        col().items_end().child(gap(p, lap, other).font(theme::number_to(30.0, 700.0, 36.0))).child(on)
+    });
+    let time = row().flex_wrap().justify_between().items_end().gaps(4.0, SMALL_GAP).child(time).children(against);
+    Some(col().gap(6.0).child(title).child(time))
 }
 
-/// A gain or loss, in the pace colours; `None` is neither.
-fn pace(p: &Palette, s: String, ahead: Option<bool>) -> El {
-    let color = ahead.map_or(p.fg, |ahead| if ahead { p.ahead } else { p.behind });
-    widgets::body(p, s).font(theme::tabular(theme::h3())).color(color)
+/// How much slower or faster than `other`, in the pace colours.
+pub fn gap(p: &Palette, lap: &Lap, other: &Lap) -> El {
+    let d = lap.delta(other);
+    text(delta(d)).color(p.gap(d))
 }
 
-/// Columns as wide as their cells need, wrapped to fit; still too wide, it scrolls sideways.
-/// With `on`, a tap picks a row, and `shown`'s is filled.
-fn table(
-    p: &Palette,
-    head: Vec<String>,
-    rows: impl Iterator<Item = Vec<El>>,
-    shown: Option<usize>,
-    on: Option<fn(&mut State, usize)>,
-) -> El {
+fn digits(p: &Palette, s: impl Into<String>) -> El {
+    text(s.into()).font(theme::number(17.0, 600.0)).color(p.fg)
+}
+
+/// What tapping a row by its index does.
+type Pick = Rc<dyn Fn(&mut State, usize)>;
+
+/// Columns as wide as their cells need, those from `right` on set to the right; too wide, it scrolls sideways.
+/// With `on`, a tap picks a row; `lit`'s is filled.
+fn table(p: &Palette, head: Vec<String>, right: usize, rows: impl Iterator<Item = Vec<El>>, lit: Option<usize>, on: Option<Pick>) -> El {
     let n = head.len();
-    let head = head.into_iter().map(|h| widgets::body(p, h).color(p.muted)).collect();
+    let head = head.into_iter().map(|h| text(h).font(theme::text_style(13.0, 400.0)).color(p.muted)).collect();
     let mut grid = col().w_fit().min_w_frac(1.0).grid_columns(&vec![GridTrack::auto(); n]);
     for (r, cells) in std::iter::once(head).chain(rows).enumerate() {
         let i = r.checked_sub(1);
         let back = col().justify_end().grid_place(0, n, r, 1).child(widgets::rule(p));
-        grid = grid.child(if i.is_some() && i == shown { back.fill(p.line) } else { back });
-        grid = grid.children(cells.into_iter().enumerate().map(|(c, cell)| col().px(4.0).py(9.0).grid_place(c, 1, r, 1).child(cell)));
+        grid = grid.child(if i.is_some() && i == lit { back.fill(p.card) } else { back });
+        grid = grid.children(cells.into_iter().enumerate().map(|(c, cell)| {
+            let place = row().items_center().px(4.0).min_h(if i.is_some() { 46.0 } else { 32.0 }).grid_place(c, 1, r, 1);
+            if c >= right { place.justify_end() } else { place }.child(cell)
+        }));
         // Over the cells, so a press anywhere on the row is its own.
-        if let Some((i, on)) = i.zip(on) {
-            let hit = el().grid_place(0, n, r, 1).role("button").label(t!("lap-n", n: i + 1)).a11y_selected(shown == Some(i));
+        if let Some((i, on)) = i.zip(on.clone()) {
+            let hit = el().grid_place(0, n, r, 1).role("button").label(t!("lap-n", n: i + 1));
             grid = grid.child(hit.on_press(move |s: &mut State| on(s, i)));
         }
     }
     col().scroll_x().scroll_edge_fade(24.0).child(grid)
 }
 
-fn lap_table(p: &Palette, laps: &[Lap], best: Option<&Lap>, g: Option<&GForces>, shown: Option<usize>) -> El {
-    let head = ["#".into(), t!("stat-time"), t!("pb"), t!("splits")].into_iter().chain(g.map(|_| t!("g-lap"))).collect();
-    let rows = laps.iter().enumerate().map(|(i, lap)| {
-        let gap = lap.gps_gap.then(|| el().role("img").label(t!("gps-gap")).child(icon(icons::WARNING, 14.0, p.accent)));
-        let time = row().gap(4.0).items_center().child(cell(p, lap_time(lap.duration().as_seconds_f64()))).children(gap);
+/// Each lap and its sectors, in their pace colours; a tap shows more of it.
+fn lap_table(s: &State, p: &Palette, session: &Session, to: Option<Uuid>) -> El {
+    let laps = session.laps();
+    let best = best_lap(&s.recordings, session.track_id).map(|(_, lap)| lap);
+    let paces = paces(&s.recordings, session.track_id, laps);
+    // One sector is the lap.
+    let sectors = laps.iter().map(|lap| lap.splits().count()).max().filter(|&n| n > 1).unwrap_or(0);
+    let head = ["#".into(), t!("stat-time"), t!("braking-vs-pb")].into_iter().chain((1..=sectors).map(|k| format!("S{k}")));
+    let rows = laps.iter().zip(&paces).enumerate().map(|(i, (lap, paces))| {
+        let gps = lap.gps_gap.then(|| el().role("img").label(t!("gps-gap")).child(icon(icons::WARNING, 14.0, p.accent_ink)));
+        let time = row().gap(4.0).items_center().child(digits(p, lap_time(lap.duration().as_seconds_f64()))).children(gps);
         let pb = match best {
-            Some(b) if b == lap => widgets::h3(p, t!("pb")).color(p.accent),
-            Some(b) => pace(p, delta(lap.delta(b)), Some(lap.delta(b) < TimeDelta::zero())),
+            Some(b) if b == lap => digits(p, t!("pb")).color(p.accent_ink),
+            Some(b) => gap(p, lap, b).font(theme::number(17.0, 600.0)),
             None => el(),
         };
-        // No-break space, so a wrapped line never starts with the dot; many sectors go two to a line.
-        let splits: Vec<_> = lap.splits().map(|s| lap_time(s.as_seconds_f64())).collect();
-        let lines = splits.chunks(if splits.len() > 3 { 2 } else { 3 }).map(|line| line.join("\u{a0}· "));
-        let mut cells = vec![cell(p, (i + 1).to_string()), time, pb, cell(p, lines.collect::<Vec<_>>().join("\n"))];
-        cells.extend(g.and_then(|g| g.laps.get(i)).map(|k| cell(p, format!("{:.1} · {:.1}", k.braking, k.left.max(k.right)))));
+        let splits = lap.splits().enumerate().take(sectors).map(|(k, time)| {
+            let pace = paces.get(k).copied().flatten();
+            digits(p, sector_time(time.as_seconds_f64())).color(pace.map_or(p.fg, |pace| p.pace(pace)))
+        });
+        let mut cells = vec![digits(p, (i + 1).to_string()).color(p.muted), time, pb];
+        cells.extend(splits);
+        cells.resize_with(3 + sectors, el);
+        cells.push(icon(icons::FORWARD, 14.0, p.muted));
         cells
     });
-    table(p, head, rows, shown, Some(|s, i| s.report.chosen = Some(i)))
+    let open = Rc::new(move |s: &mut State, i| laps::open(s, to, i));
+    let table = table(p, head.chain([String::new()]).collect(), 3, rows, fastest(laps), Some(open));
+    let key = |pace, name| {
+        let square = el().size(10.0, 10.0).radius(2.0).fill(p.pace(pace));
+        row().gap(6.0).items_center().child(square).child(text(name).font(theme::text_style(13.0, 400.0)).color(p.muted))
+    };
+    let legend = (sectors > 0 && paces.iter().flatten().any(Option::is_some)).then(|| {
+        row()
+            .flex_wrap()
+            .gaps(4.0, 14.0)
+            .child(key(Pace::Fastest, t!("overall-best")))
+            .child(key(Pace::Ahead, t!("personal-best-short")))
+            .child(key(Pace::Behind, t!("slower")))
+    });
+    col().gap(12.0).child(table).children(legend)
 }
 
-fn braking_table(p: &Palette, units: Units, zones: &[BrakingZone], pb: &[BrakingZone]) -> El {
+pub fn braking_table(p: &Palette, units: Units, zones: &[BrakingZone], pb: &[BrakingZone]) -> El {
     let compare = !pb.is_empty();
     let head = ["#".into(), t!("braking-at"), t!("braking-speeds"), t!("braking-peak")]
         .into_iter()
@@ -248,28 +297,47 @@ fn braking_table(p: &Palette, units: Units, zones: &[BrakingZone], pb: &[Braking
         .collect();
     let rows = zones.iter().enumerate().map(|(n, z)| {
         let speeds = format!("{} → {}", units.speed_value(z.entry_ms), units.speed(z.exit_ms));
-        let mut cells =
-            vec![cell(p, (n + 1).to_string()), cell(p, units.length(z.at_m)), cell(p, speeds), cell(p, format!("{:.2} g", z.peak_g))];
+        let mut cells = vec![
+            digits(p, (n + 1).to_string()).color(p.muted),
+            digits(p, units.length(z.at_m)),
+            digits(p, speeds),
+            digits(p, format!("{:.2} g", z.peak_g)),
+        ];
         // Braking later than the PB is ahead.
         cells.extend(compare.then(|| {
             z.counterpart(pb).map_or_else(el, |other| {
                 let later = z.at_m - other.at_m;
                 let sign = if later < 0.0 { "−" } else { "+" };
-                pace(p, format!("{sign}{}", units.length(later.abs())), (later.abs() >= 1.0).then_some(later > 0.0))
+                let color = if later.abs() < 1.0 {
+                    p.fg
+                } else if later > 0.0 {
+                    p.ahead
+                } else {
+                    p.behind
+                };
+                digits(p, format!("{sign}{}", units.length(later.abs()))).color(color)
             })
         }));
         cells
     });
-    table(p, head, rows, None, None)
+    table(p, head, 4, rows, None, None)
 }
 
-/// The track with each braking zone where it was driven, numbered at its braking point, and the PB's braking points as rings.
-fn braking_map(p: &'static Palette, cx: &mut Cx<State>, track: &Arc<Track>, zones: &[BrakingZone], pb: &[BrakingZone]) -> El {
+/// The track with each braking zone where it was driven, numbered at its braking point, and the PB's braking points as rings;
+/// an arrow where the chart is `touched`. No larger than `most`.
+pub fn braking_map(
+    p: &'static Palette,
+    most: [f32; 2],
+    track: &Arc<Track>,
+    zones: &[BrakingZone],
+    pb: &[BrakingZone],
+    touched: &Reading,
+) -> El {
     let drawing = Drawing::of(track);
     let layout = &drawing.layout;
     let [x, y, w, h] = layout.view_box;
-    // Whole and no taller than 45% of the window: sized here, so the numbers can be placed on it.
-    let width = (cx.window_width().min(MAX_W) - 2.0 * PAD_X).min((w / h) as f32 * cx.window_height() * 0.45);
+    // Whole: sized here, so the numbers can be placed on it.
+    let width = most[0].min((w / h) as f32 * most[1]);
     let scale = width / w as f32;
     let points = |z: &BrakingZone| z.path.iter().map(|&w| svg_point(track, w)).collect::<Vec<SvgPoint>>();
     let paths: Vec<_> = zones.iter().map(points).collect();
@@ -281,22 +349,37 @@ fn braking_map(p: &'static Palette, cx: &mut Cx<State>, track: &Arc<Track>, zone
         .filter_map(|path| path.first())
         .zip(1..)
         .map(|(&(px, py), n): (_, usize)| {
-            let digits = text(n.to_string()).font(theme::text_style(1.3 * radius, 700.0)).color(p.on_accent);
+            let digits = text(n.to_string()).font(theme::text_style(1.3 * radius, 700.0)).color(p.on_stop);
             let at = [(px - x) as f32 * scale - radius, (py - y) as f32 * scale - radius];
             el().size(2.0 * radius, 2.0 * radius).radius(radius).center().fill(p.stop).absolute(at[0], at[1]).child(digits)
         })
         .collect();
-    let drawn = track_view(p, track, None, move |mut shape, fit| {
-        for &ring in &rings {
-            let circle = Path::arc(fit.at(ring), r as f32 * fit.scale, 0.0, TAU as f32);
-            shape = shape.stroke_path(&circle, 2.0, LineCap::Butt, p.muted);
-        }
+    let faint = vec![p.muted.alpha(0.6); drawing.sectors.len()];
+    let drawn = track_view(p, track, faint, move |mut shape, fit| {
         for path in &paths {
             shape = shape.stroke(path.iter().map(|&at| fit.at(at)).collect::<Vec<_>>(), 6.0, p.stop);
         }
-        shape
+        rings.iter().fold(shape, |shape, &ring| {
+            let circle = Path::arc(fit.at(ring), r as f32 * fit.scale, 0.0, TAU as f32);
+            shape.fill_path(&circle, p.bg).stroke_path(&circle, 2.0, LineCap::Butt, p.fg)
+        })
     });
-    el().size(width, width * (h / w) as f32).self_center().child(drawn.w_full().h_full()).children(numbers)
+    let (at, on, first) = (touched.at.clone(), track.clone(), track.gates_ordered().next().map_or(0.0, |g| g.distance_along_track));
+    let arrow = canvas_with_live(&touched.rev, move |_, _, shape| {
+        let Some(d) = at.get() else { return shape };
+        let place = |d: f64| {
+            let d = if matches!(on.boundary, Boundary::Closed { .. }) { d.rem_euclid(on.length()) } else { d };
+            let (px, py) = svg_point(&on, on.point_at(d));
+            [(px - x) as f32 * scale, (py - y) as f32 * scale]
+        };
+        let ([x, y], [bx, by], [ax, ay]) = (place(first + d), place(first + d - 2.0), place(first + d + 2.0));
+        let (sin, cos) = (ay - by).atan2(ax - bx).sin_cos();
+        let corner = |[along, aside]: [f32; 2]| [x + along * cos - aside * sin, y + along * sin + aside * cos];
+        let arrow = Path::new().polygon([[14.0, 0.0], [-10.0, 10.0], [-5.0, 0.0], [-10.0, -10.0]].map(corner));
+        shape.stroke_path(&arrow, 5.0, LineCap::Round, p.bg).fill_path(&arrow, p.accent)
+    });
+    let arrow = arrow.pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).inert();
+    el().size(width, width * (h / w) as f32).self_center().child(drawn.w_full().h_full()).children(numbers).child(arrow)
 }
 
 // Made-up sessions, for scenes and tests.
@@ -363,7 +446,9 @@ pub fn show(s: &mut State, route: Route) {
     s.recordings = s.storage.recordings();
     s.show(route);
     let (session, fixes) = match (route, &s.recorder.last_summary) {
-        (Route::SavedResults(id), _) => (s.recordings.iter().find(|r| r.id == id).and_then(|r| r.session.clone()), Fixes::Saved(id)),
+        (Route::SavedResults(id) | Route::Laps(Some(id)), _) => {
+            (s.recordings.iter().find(|r| r.id == id).and_then(|r| r.session.clone()), Fixes::Saved(id))
+        }
         (_, Some(summary)) => (summary.session.clone(), Fixes::Stopped(summary.clone())),
         _ => return,
     };
@@ -384,7 +469,6 @@ pub const SCENES: &[Scene] = &[("report-six-sectors", |s| {
     fixes.drain(fixes.len() - 20..fixes.len() - 12);
     let (id, _) = record(&s.storage, Some(&track), fixes);
     show(s, Route::SavedResults(id));
-    s.report.chosen = Some(0);
 })];
 
 #[cfg(test)]
@@ -396,7 +480,7 @@ pub mod tests {
     use super::*;
     use crate::{
         prefs::Language,
-        screens::{results, saved_results},
+        screens::{lap_chart, results, saved_results},
         test::{self, drag, says},
     };
 
@@ -410,15 +494,12 @@ pub mod tests {
     }
 
     #[test]
-    fn braking_is_worked_out_off_the_ui_thread_and_a_tapped_lap_shown() {
+    fn braking_is_worked_out_off_the_ui_thread() {
         let (mut rt, _) = opened(915.0);
         rt.frame(0.0);
-        assert!(rt.state.report.data.is_none() && says(&rt, "Splits") && !says(&rt, "Braking zones"));
+        assert!(rt.state.report.data.is_none() && says(&rt, "S3") && says(&rt, "Best lap · lap 2"));
         test::until(&mut rt, |s| s.report.data.is_some());
-        rt.frame(1.0);
-        assert!(says(&rt, "Braking zones · lap 2") && says(&rt, "vs PB"), "the fastest of its laps, against the other session's");
-        rt.click_by_role("button", "Lap 1");
-        assert!(says(&rt, "Braking zones · lap 1"));
+        assert!(!rt.state.report.data.as_ref().unwrap().laps[0].zones.is_empty());
     }
 
     #[test]
@@ -442,10 +523,10 @@ pub mod tests {
 
     #[test]
     fn nothing_passes_the_edges_of_360_points() {
-        let scenes = [SCENES, lap_chart::SCENES, results::SCENES, saved_results::SCENES].concat();
-        for scene in scenes {
+        let scenes = [SCENES, lap_chart::SCENES, laps::SCENES, results::SCENES, saved_results::SCENES].concat();
+        test::each(&scenes, |scene| {
             for language in [Language::English, Language::Portuguese] {
-                let mut rt = narrow(6000.0, scene, language);
+                let mut rt = narrow(6000.0, *scene, language);
                 for scale in [1.0, 1.3, 1.5, 2.0] {
                     rt.set_system_text_scale(scale);
                     rt.frame(0.0);
@@ -454,33 +535,38 @@ pub mod tests {
                     for e in all.iter().filter(|e| e.rect[1] < 5800.0) {
                         let Some(text) = &e.text else { continue };
                         let [x, _, w, _] = e.rect;
-                        // A table scrolls once enlarged; a distance is centred on its place on the axis.
+                        // A table scrolls once enlarged, or with many sectors; a distance is centred on its place on the axis.
                         let scrolls = std::iter::successors(e.parent, |&i| all[i].parent).any(|i| all[i].scroll_axes[0]);
                         let fits = x >= 15.5 && (x + w <= 344.5 || text.parse::<f32>().is_ok());
-                        assert!((fits || scrolls && scale > 1.2) && !e.text_cut, "{} {scale} {text}: {:?}", scene.0, e.rect);
+                        assert!(
+                            (fits || scrolls && (scale > 1.2 || scene.0 == SCENES[0].0)) && !e.text_cut,
+                            "{} {scale} {text}: {:?}",
+                            scene.0,
+                            e.rect
+                        );
                     }
                 }
             }
-        }
+        });
     }
 
     #[test]
     fn a_wide_table_scrolls_sideways_and_the_page_over_it() {
-        let mut rt = narrow(2000.0, SCENES[0], Language::English);
+        let mut rt = narrow(1200.0, SCENES[0], Language::English);
         rt.set_system_text_scale(2.0);
         rt.frame(0.0);
         let place = |rt: &Runtime<State>, words: &str| {
             let e = rt.elements().into_iter().find(|e| e.text.as_ref().is_some_and(|t| t.contains(words)));
             e.unwrap_or_else(|| panic!("no {words}")).rect
         };
-        let (route, [x, y, ..]) = (*rt.state.route(), place(&rt, "Splits"));
-        drag(&mut rt, [300.0, y + 60.0], [-200.0, 0.0]);
-        let [moved, same, ..] = place(&rt, "Splits");
+        let (route, [x, y, ..]) = (*rt.state.route(), place(&rt, "vs PB"));
+        drag(&mut rt, [330.0, y + 60.0], [-300.0, 0.0]);
+        let [moved, same, ..] = place(&rt, "vs PB");
         assert!(moved < x - 50.0 && same == y, "{x} {y}: {moved} {same}");
-        let [x, _, w, _] = place(&rt, "Lat g");
+        let [x, _, w, _] = place(&rt, "S6");
         assert!(x + w <= 344.5, "the last column: {x} {w}");
         drag(&mut rt, [180.0, y + 60.0], [0.0, -100.0]);
-        assert!(place(&rt, "Splits")[1] < y - 50.0);
-        assert_eq!((*rt.state.route(), rt.state.report.chosen), (route, Some(0)), "no tab swiped to, no lap tapped");
+        assert!(place(&rt, "vs PB")[1] < y - 50.0);
+        assert_eq!((*rt.state.route(), rt.state.report.chosen), (route, None), "no tab swiped to, no lap tapped");
     }
 }

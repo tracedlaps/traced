@@ -13,18 +13,74 @@ use crate::{
 /// Laps with a GPS gap don't count: their crossings are unreliable.
 #[cfg(feature = "native")]
 pub fn best_lap(recordings: &[SavedRecording], track_id: Uuid) -> Option<(Uuid, &Lap)> {
+    clean_laps(recordings, track_id).min_by_key(|(_, lap)| lap.duration())
+}
+
+/// The laps on `track_id` without a GPS gap, each with its recording's id.
+#[cfg(feature = "native")]
+fn clean_laps(recordings: &[SavedRecording], track_id: Uuid) -> impl Iterator<Item = (Uuid, &Lap)> {
     recordings
         .iter()
-        .filter_map(|r| r.session.as_ref().filter(|s| s.track_id == track_id).map(|s| (r.id, s)))
+        .filter_map(move |r| r.session.as_ref().filter(|s| s.track_id == track_id).map(|s| (r.id, s)))
         .flat_map(|(id, s)| s.laps().iter().map(move |lap| (id, lap)))
         .filter(|(_, lap)| !lap.gps_gap)
-        .min_by_key(|(_, lap)| lap.duration())
+}
+
+/// The best lap on `track_id` before `laps` were driven.
+#[cfg(feature = "native")]
+pub fn previous_best<'a>(recordings: &'a [SavedRecording], track_id: Uuid, laps: &[Lap]) -> Option<&'a Lap> {
+    let start = laps.first()?.crossings()[0];
+    clean_laps(recordings, track_id).map(|(_, lap)| lap).filter(|lap| lap.crossings()[0] < start).min_by_key(|lap| lap.duration())
+}
+
+/// How a sector's time compares with all driven on its track.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pace {
+    /// The fastest ever in the sector.
+    Fastest,
+    /// Not the fastest, but no slower than in the best lap.
+    Ahead,
+    /// Slower than in the best lap.
+    Behind,
+}
+
+impl Pace {
+    /// Of `time` in sector `k`; `None` when that has no counterpart.
+    pub(crate) fn of(time: TimeDelta, k: usize, best: &Lap, fastest: &[TimeDelta]) -> Option<Self> {
+        let (fastest, best) = (*fastest.get(k)?, best.splits().nth(k)?);
+        Some(if time <= fastest { Self::Fastest } else if time <= best { Self::Ahead } else { Self::Behind })
+    }
+}
+
+/// The least time in each sector of `best` over the clean laps on its track.
+#[cfg(feature = "native")]
+pub fn fastest_sectors(recordings: &[SavedRecording], track_id: Uuid, best: &Lap) -> Vec<TimeDelta> {
+    let mut fastest: Vec<_> = best.splits().collect();
+    clean_laps(recordings, track_id).for_each(|(_, lap)| beat(&mut fastest, lap));
+    fastest
+}
+
+/// Takes over the sectors `lap` was faster in, if it has the same ones.
+pub(crate) fn beat(fastest: &mut [TimeDelta], lap: &Lap) {
+    if lap.splits().count() == fastest.len() {
+        fastest.iter_mut().zip(lap.splits()).for_each(|(f, s)| *f = s.min(*f));
+    }
+}
+
+/// How each sector of `laps` went, among `recordings` of their track; `None` in a lap with a GPS gap.
+#[cfg(feature = "native")]
+pub fn paces(recordings: &[SavedRecording], track_id: Uuid, laps: &[Lap]) -> Vec<Vec<Option<Pace>>> {
+    let best = best_lap(recordings, track_id).map(|(_, best)| (best, fastest_sectors(recordings, track_id, best)));
+    let of = |lap: &Lap, k, time| best.as_ref().filter(|_| !lap.gps_gap).and_then(|(best, fastest)| Pace::of(time, k, best, fastest));
+    laps.iter().map(|lap| lap.splits().enumerate().map(|(k, time)| of(lap, k, time)).collect()).collect()
 }
 
 /// A lap to race against: the time it took to get each distance past the start gate.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Reference {
     pub lap: Lap,
+    /// The least time ever in each sector, whichever lap's.
+    pub fastest: Vec<TimeDelta>,
     /// (distance past the start gate, time since the start crossing), both strictly increasing.
     trace: Vec<(f64, TimeDelta)>,
 }
@@ -42,7 +98,11 @@ impl Reference {
             }
         }
         trace.push((length, lap.duration()));
-        Self { lap, trace }
+        Self { fastest: lap.splits().collect(), lap, trace }
+    }
+
+    pub fn with_fastest(self, fastest: Vec<TimeDelta>) -> Self {
+        Self { fastest, ..self }
     }
 
     /// The time the reference took to get `d` metres past the start gate, clamped to the lap.
@@ -175,5 +235,21 @@ mod tests {
         ));
         assert!(r.trace.windows(2).all(|w| w[0].0 < w[1].0 && w[0].1 < w[1].1), "{:?}", r.trace);
         assert_near(r.time_at(20.0), 2.0);
+    }
+
+    #[test]
+    fn a_sector_is_the_fastest_ever_or_against_the_best_laps() {
+        let track = Uuid::new_v4();
+        let mut gap = lap(&[200.0, 201.0, 202.0]);
+        gap.gps_gap = true;
+        // Splits 20 + 22, 25 + 15 (the best lap) and 24 + 17; the last lap, with a gap, counts for nothing.
+        let laps = vec![lap(&[0.0, 20.0, 42.0]), lap(&[42.0, 67.0, 82.0]), lap(&[82.0, 106.0, 123.0]), gap];
+        let recordings = [saved(track, laps.clone())];
+        use Pace::*;
+        let expected = [[Some(Fastest), Some(Behind)], [Some(Ahead), Some(Fastest)], [Some(Ahead), Some(Behind)], [None, None]];
+        assert_eq!(paces(&recordings, track, &laps), expected);
+        assert_eq!(fastest_sectors(&recordings, track, &laps[1]), [secs(20.0), secs(15.0)]);
+        assert_eq!(previous_best(&recordings, track, &laps[1..]), Some(&laps[0]));
+        assert_eq!(previous_best(&recordings, track, &laps), None);
     }
 }

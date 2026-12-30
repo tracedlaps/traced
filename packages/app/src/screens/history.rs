@@ -1,9 +1,9 @@
 //! The History tab: saved recordings, newest first, only the visible ones built.
 
-use std::sync::Arc;
+use std::{ops::Range, rc::Rc, sync::Arc};
 
 use chrono::{DateTime, Utc};
-use rune::{Cx, El, GrowthSpec, col};
+use rune::{Cx, El, GrowthSpec, col, el, row, text};
 use traced_core::{
     store::SavedRecording,
     timing::best_lap,
@@ -15,9 +15,9 @@ use crate::{
     i18n::local_date,
     scenes::Scene,
     state::{Route, State},
-    theme::{Palette, SMALL_GAP, theme},
+    theme::{self, Palette, SMALL_GAP, WIDE, theme},
     units::lap_time,
-    widgets::{self, Kind, body, button, card, icons, small},
+    widgets::{self, Kind, button, icons, small},
 };
 
 #[derive(Default)]
@@ -25,36 +25,78 @@ pub struct Ui {}
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let p = theme(s, cx);
-    let page = widgets::page().child(widgets::h1(p, t!("history")));
+    let wide = widgets::wide(cx);
+    let page =
+        if wide { widgets::page().max_w(WIDE).py(12.0).gap(SMALL_GAP) } else { widgets::page() }.child(widgets::h1(p, t!("history")));
     if s.recordings.is_empty() {
         let choose = button(p, Kind::Primary, t!("choose-track")).px(24.0).py(14.0).on_press(|s: &mut State| s.push(Route::Tracks));
         return page.child(widgets::empty(p, icons::HISTORY, t!("no-recordings"), t!("no-recordings-body"), choose));
     }
-    let rows = col().w_full().gap(SMALL_GAP).growth(GrowthSpec::default()).virtual_rows(
-        s.recordings.len(),
-        92.0,
-        |s: &State, i| s.recordings[i].id.to_string().into(),
-        move |s, i| item(s, p, &s.recordings[i]),
+    // Two to a line where it's wide, each month from a new one.
+    let mut lines: Vec<Range<usize>> = Vec::new();
+    for i in 0..s.recordings.len() {
+        match lines.last_mut() {
+            Some(line) if wide && line.len() == 1 && !starts_month(s, i) => line.end += 1,
+            _ => lines.push(i..i + 1),
+        }
+    }
+    let lines: Rc<[_]> = lines.into();
+    let ids = lines.clone();
+    let rows = col().w_full().growth(GrowthSpec::default()).virtual_rows(
+        lines.len(),
+        72.0,
+        move |s: &State, i| s.recordings[ids[i].start].id.to_string().into(),
+        move |s, i| {
+            let items = lines[i].clone().map(|i| item(s, p, i).grow(1.0).flex_basis(0.0).min_w(0.0));
+            let gap = (wide && lines[i].len() == 1).then(|| el().grow(1.0).flex_basis(0.0));
+            col().w_full().children(heading(s, p, lines[i].start)).child(row().gap(28.0).children(items).children(gap))
+        },
     );
     page.child(widgets::scroll().child(rows))
 }
 
-fn item(s: &State, p: &Palette, r: &SavedRecording) -> El {
-    let id = r.id;
-    let title = name(&s.saved_tracks, r.session.as_ref());
-    let timed = format!("{} · {}", when(r.started_at), outcome(&s.recordings, r.session.as_ref()));
+fn starts_month(s: &State, i: usize) -> bool {
+    let month = |r: &SavedRecording| local_date(r.started_at, "%Y-%m");
+    i == 0 || month(&s.recordings[i - 1]) != month(&s.recordings[i])
+}
+
+/// The month of recording `i`, if it's the month's first.
+fn heading(s: &State, p: &Palette, i: usize) -> Option<El> {
+    let r = &s.recordings[i];
+    starts_month(s, i).then(|| {
+        let this_year = local_date(r.started_at, "%Y") == local_date(Utc::now(), "%Y");
+        let name = local_date(r.started_at, if this_year { "%B" } else { "%B %Y" });
+        text(name).font(theme::label()).color(p.muted).role("heading").pt(if i == 0 { 0.0 } else { 20.0 }).pb(SMALL_GAP)
+    })
+}
+
+fn item(s: &State, p: &Palette, i: usize) -> El {
+    let r = &s.recordings[i];
+    let (id, session) = (r.id, r.session.as_ref());
+    let title = name(&s.saved_tracks, session);
+    let (outcome, best) = outcome(&s.recordings, session);
     let (distance, top) = (s.units.distance(r.speedometer.distance_m), s.units.speed(r.speedometer.top_speed_ms));
-    let driven = format!("{distance} · {} {top}", t!("stat-top"));
-    card(p, false)
-        .role("button")
-        .label(format!("{title}, {timed}, {driven}"))
-        .press_scale(0.98)
-        .focus_ring(2.0, 0.0, p.fg)
+    let driven = format!("{outcome} · {distance} · {}", t!("top-speed", speed: top));
+    let line = |style, color, s: String| text(s).font(style).color(color);
+    let date = col()
+        .w(44.0)
+        .shrink_by(0.0)
+        .items_center()
+        .child(line(theme::number(26.0, 700.0), p.fg, local_date(r.started_at, "%-d")))
+        .child(line(theme::text_style(13.0, 400.0), p.muted, local_date(r.started_at, "%a")));
+    let last = match &best {
+        Some((time, pb)) => col()
+            .items_end()
+            .gap(2.0)
+            .child(line(theme::number(26.0, 600.0), p.fg, time.clone()))
+            .children(pb.then(|| widgets::award(p, t!("pb")))),
+        None => line(theme::number(26.0, 600.0), p.muted, "–".into()),
+    };
+    let about = [Some(small(p, driven.clone())), r.interrupted.then(|| small(p, t!("interrupted")).color(p.accent_ink))];
+    let best = best.map_or_else(String::new, |(time, pb)| format!(", {time}{}", if pb { format!(" {}", t!("pb")) } else { String::new() }));
+    widgets::item(p, date, &title, about.into_iter().flatten().collect(), last)
+        .label(format!("{title}, {}, {driven}{best}", when(r.started_at)))
         .on_press(move |s: &mut State| s.push(Route::SavedResults(id)))
-        .child(body(p, title))
-        .child(small(p, timed))
-        .child(small(p, driven))
-        .children(r.interrupted.then(|| small(p, t!("interrupted")).color(p.accent)))
 }
 
 /// The recording's track.
@@ -66,21 +108,20 @@ pub fn when(at: DateTime<Utc>) -> String {
     local_date(at, "%a %-d %b, %H:%M")
 }
 
-/// Laps and the best, the run's time, or why there's neither; PB if it holds the track's.
-fn outcome(recordings: &[SavedRecording], session: Option<&Session>) -> String {
+/// Laps, a run, or why there's neither; and the best time, and whether it's the track's.
+fn outcome(recordings: &[SavedRecording], session: Option<&Session>) -> (String, Option<(String, bool)>) {
     let Some(session) = session else {
-        return t!("speedometer-only");
+        return (t!("speedometer"), None);
     };
     let Some(best) = session.laps().iter().map(Lap::duration).min() else {
-        return t!("no-completed-laps");
+        return (t!("no-completed-laps"), None);
     };
     let pb = best_lap(recordings, session.track_id).is_some_and(|(_, pb)| session.laps().contains(pb));
-    let best = lap_time(best.as_seconds_f64());
-    let pb = if pb { format!(" · {}", t!("pb")) } else { String::new() };
-    match &session.completed {
-        Completed::Laps(laps) => t!("outcome-laps", count: laps.len(), best: best) + &pb,
-        Completed::Run(_) => t!("outcome-run", best: best) + &pb,
-    }
+    let how = match &session.completed {
+        Completed::Laps(laps) => t!("lap-count", count: laps.len()),
+        Completed::Run(_) => t!("run"),
+    };
+    (how, Some((lap_time(best.as_seconds_f64()), pb)))
 }
 
 /// Every kind of row, more of them than fit.
@@ -129,13 +170,25 @@ mod tests {
     }
 
     #[test]
+    fn on_its_side_there_are_two_to_a_line_and_none_is_left_out() {
+        let mut rt = test::app_at((800.0, 700.0), true);
+        full(&mut rt.state);
+        rt.frame(0.0);
+        let rows: Vec<_> = rt.elements().into_iter().filter(|e| e.role == "button" && e.rect[2] > 200.0).map(|e| e.rect).collect();
+        assert_eq!(rows.len(), rt.state.recordings.len());
+        assert!(rows.iter().any(|r| r[0] > 400.0) && rows.iter().all(|r| r[2] < 400.0), "{rows:?}");
+    }
+
+    #[test]
     fn a_row_says_how_it_went() {
         let mut rt = test::app();
         full(&mut rt.state);
         let s = &rt.state;
         let said: Vec<_> = s.recordings.iter().map(|r| outcome(&s.recordings, r.session.as_ref())).collect();
-        for expected in ["No completed laps", "Speedometer only", "3 laps · best 0:53.6 · PB", "Run "] {
-            assert!(said.iter().any(|o| o.starts_with(expected)), "{expected}: {said:?}");
+        for (how, best) in [("No completed laps", None), ("Speedometer", None), ("3 laps", Some(("0:53.6", true)))] {
+            let expected = (how.to_string(), best.map(|(time, pb): (&str, _)| (time.to_string(), pb)));
+            assert!(said.contains(&expected), "{expected:?}: {said:?}");
         }
+        assert!(said.iter().any(|(how, best)| how == "Run" && best.is_some()), "{said:?}");
     }
 }

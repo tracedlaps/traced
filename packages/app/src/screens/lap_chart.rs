@@ -11,11 +11,11 @@ use crate::{
     state::Route,
     theme::{self, Palette},
     units::Units,
+    widgets,
 };
 
 /// The drawing, in its own units; it scales to the screen's width.
 const W: f64 = 360.0;
-const H: f64 = 190.0;
 /// Room for values on the left, zone numbers above and distances below.
 const LEFT: f64 = 36.0;
 const TOP: f64 = 14.0;
@@ -34,6 +34,11 @@ impl Quantity {
         if self == Self::Speed { units.per_ms() } else { units.per_m() }
     }
 
+    /// The drawing's height.
+    fn height(self) -> f64 {
+        if self == Self::Speed { 190.0 } else { 110.0 }
+    }
+
     fn show(self, units: Units, v: f32) -> String {
         if self == Self::Speed { units.speed(v) } else { units.length(v) }
     }
@@ -41,16 +46,16 @@ impl Quantity {
 
 #[derive(Default)]
 pub struct Ui {
-    speed: Reading,
+    pub speed: Reading,
     elevation: Reading,
 }
 
 /// Where a chart is touched, and what says so.
 #[derive(Clone)]
-struct Reading {
+pub struct Reading {
     /// Metres in.
-    at: Rc<Cell<Option<f64>>>,
-    rev: LiveRev,
+    pub at: Rc<Cell<Option<f64>>>,
+    pub rev: LiveRev,
     /// The distance (or the hint), the lap's value and the PB's.
     text: [LiveText; 3],
 }
@@ -97,7 +102,7 @@ impl Plot {
 
     /// Of a value in shown units.
     fn y(&self, v: f64) -> f64 {
-        TOP + (1.0 - (v - self.min) / (self.max - self.min)) * (H - TOP - BOTTOM)
+        TOP + (1.0 - (v - self.min) / (self.max - self.min)) * (self.quantity.height() - TOP - BOTTOM)
     }
 
     /// A trace point, `k` points to a unit of the drawing.
@@ -150,18 +155,17 @@ pub fn view(
 
     let key =
         |style: StrokeStyle, color| canvas(Shape::new().stroke_styled([[0.0, 1.0], [18.0, 1.0]], false, 2.0, style, color)).size(18.0, 2.0);
-    let words = |s: String| text(s).font(theme::text_style(14.4, 400.0)).color(p.muted);
+    let words = |s: String| widgets::small(p, s);
     let legend = row()
         .flex_wrap()
-        .mt(theme::GAP)
-        .gap(theme::GAP)
+        .mt(theme::SMALL_GAP)
+        .gaps(0.0, 14.0)
         .items_center()
-        .child(words(title.clone()).font(theme::text_style(14.4, 700.0)))
+        .child(widgets::h3(p, title.clone()).grow(1.0))
         .child(row().gap(6.0).items_center().child(key(dash(&[]), p.accent)).child(words(t!("trace-lap", lap: number))))
-        .children((!plot.pb.is_empty()).then(|| {
-            let name = words(t!("pb")).font(theme::text_style(14.4, 700.0)).color(p.accent);
-            row().gap(6.0).items_center().child(key(dash(&[4.0, 3.0]), p.muted)).child(name)
-        }));
+        .children(
+            (!plot.pb.is_empty()).then(|| row().gap(6.0).items_center().child(key(dash(&[4.0, 3.0]), p.muted)).child(words(t!("pb")))),
+        );
     let part =
         |i: usize, style, color| text("").font(theme::tabular(style)).color(color).wrap().shrink().live_text_reflow(&reading.text[i]);
     let readout = row()
@@ -172,19 +176,20 @@ pub fn view(
         .child(part(1, theme::h3(), p.fg))
         .child(part(2, theme::body(), p.muted));
 
+    let height = quantity.height();
     let zones: Vec<_> = lap.zones.iter().map(|z| (z.at_m, z.end_m)).collect();
     let label = |s: String| text(s).font(theme::axis()).color(p.muted);
     // Centred on a point of the drawing.
-    let at = |x: f64, y: f64, s: String| el().absolute_frac((x / W) as f32, (y / H) as f32).size(0.0, 0.0).center().child(label(s));
+    let at = |x: f64, y: f64, s: String| el().absolute_frac((x / W) as f32, (y / height) as f32).size(0.0, 0.0).center().child(label(s));
     let d_step = nice(plot.length * units.per_m()) / units.per_m();
-    let mut chart = col().w_full().aspect_ratio((W / H) as f32).child(lines(p, plot.clone(), zones.clone()));
+    let mut chart = col().w_full().aspect_ratio((W / height) as f32).child(lines(p, plot.clone(), zones.clone()));
     for v in plot.values() {
-        let end = el().absolute_frac(0.0, (plot.y(v) / H) as f32).w_frac(((LEFT - 4.0) / W) as f32).h(0.0);
+        let end = el().absolute_frac(0.0, (plot.y(v) / height) as f32).w_frac(((LEFT - 4.0) / W) as f32).h(0.0);
         chart = chart.child(end.items_center().justify_end().child(label(axis(v))));
     }
     for i in 0..=(plot.length / d_step) as usize {
         let d = i as f64 * d_step;
-        chart = chart.child(at(plot.x(d), H - 7.0, axis(d * units.per_m())));
+        chart = chart.child(at(plot.x(d), height - 7.0, axis(d * units.per_m())));
     }
     for (n, &(from, to)) in zones.iter().enumerate() {
         chart = chart.child(at((plot.x(from) + plot.x(to)) / 2.0, TOP - 6.0, (n + 1).to_string()));
@@ -223,7 +228,7 @@ fn lines(p: &'static Palette, plot: Plot, zones: Vec<(f64, f64)>) -> El {
         let k = w as f64 / W;
         let at = |x: f64, y: f64| [(x * k) as f32, (y * k) as f32];
         let mut shape = zones.iter().fold(Shape::new(), |shape, &(from, to)| {
-            let ([x, y], [w, h]) = (at(plot.x(from), TOP), at((plot.x(to) - plot.x(from)).max(1.0), H - TOP - BOTTOM));
+            let ([x, y], [w, h]) = (at(plot.x(from), TOP), at((plot.x(to) - plot.x(from)).max(1.0), plot.quantity.height() - TOP - BOTTOM));
             shape.rect([x, y, w, h], p.stop.alpha(0.15))
         });
         for v in plot.values() {
@@ -242,7 +247,7 @@ fn crosshair(p: &'static Palette, plot: Rc<Plot>, reading: &Reading) -> El {
         let Some(d) = touched.get() else { return shape };
         let k = w as f64 / W;
         let [x, top] = [(plot.x(d) * k) as f32, (TOP * k) as f32];
-        let shape = shape.segment([x, top], [x, ((H - BOTTOM) * k) as f32], k as f32, LineCap::Butt, p.muted);
+        let shape = shape.segment([x, top], [x, ((plot.quantity.height() - BOTTOM) * k) as f32], k as f32, LineCap::Butt, p.muted);
         [(&plot.pb, p.muted), (&plot.lap, p.accent)].into_iter().fold(shape, |shape, (trace, color)| {
             let Some(v) = value_at(trace, d) else { return shape };
             let [x, y] = plot.point((d, v), k);
@@ -275,7 +280,7 @@ fn value_at(trace: &[(f64, f32)], d: f64) -> Option<f32> {
 
 pub const SCENES: &[Scene] = &[("lap-chart", |s| {
     let (older, _) = report::sessions(s);
-    report::show(s, Route::SavedResults(older));
+    report::show(s, Route::Laps(Some(older)));
     s.lap_chart.speed.at.set(Some(300.0));
     s.lap_chart.elevation.at.set(Some(600.0));
 })];
@@ -295,8 +300,8 @@ mod tests {
         let mut rt = test::app_at((412.0, height), true);
         SCENES[0].1(&mut rt.state);
         rt.state.lap_chart = Default::default();
-        let preset = rt.state.report.data.clone().unwrap();
-        test::until(&mut rt, |s| s.report.data.as_ref().is_some_and(|d| !Arc::ptr_eq(d, &preset)));
+        rt.state.report.data = None;
+        test::until(&mut rt, |s| s.report.data.is_some());
         for i in 0..10 {
             rt.frame(1.0 + f64::from(i) * 0.1);
         }
@@ -331,10 +336,10 @@ mod tests {
 
     #[test]
     fn a_vertical_drag_on_it_scrolls_the_page() {
-        let (mut rt, [x, y, w, h]) = charted(1500.0);
+        let (mut rt, [x, y, w, h]) = charted(700.0);
         let route = *rt.state.route();
         let (x, y) = (x + w / 2.0, y + h / 2.0);
-        assert!(y < 1400.0, "on screen");
+        assert!(y < 600.0, "on screen");
         drag(&mut rt, [x, y], [0.0, -180.0]);
         let chart = rt.elements().into_iter().find(|e| e.label.as_deref() == Some("Speed") && e.role == "img").unwrap();
         assert!(chart.rect[1] < y - h / 2.0 - 50.0, "{:?} {y}", chart.rect);

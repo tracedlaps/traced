@@ -52,7 +52,7 @@ pub fn Live() -> Element {
             } else {
                 TrackMap {}
             }
-            if let Some(live) = *ctx.live.read() {
+            if let Some(live) = ctx.live.read().clone() {
                 section { class: "session",
                     match live.status {
                         LiveStatus::Armed => rsx! { p { {t!("waiting-for-start")} } },

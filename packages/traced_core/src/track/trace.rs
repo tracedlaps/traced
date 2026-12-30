@@ -14,7 +14,7 @@ const MAX_ACCURACY_M: f32 = 25.0;
 /// so standing still doesn't scribble. Position, not speed: devices may not report one.
 const MIN_STEP_M: f64 = 3.0;
 /// Douglas–Peucker tolerance (m): a waypoint is dropped if the trace stays this close without it.
-const EPSILON_M: f64 = 1.5;
+pub(super) const EPSILON_M: f64 = 1.5;
 /// How far (m) the trace must go before coming back near its start counts as a loop.
 const MIN_LOOP_M: f64 = 100.0;
 /// How near (m) to the start counts as coming back to it.
@@ -45,6 +45,21 @@ impl Trace {
         let line: LineString = points.iter().copied().collect();
         line.simplify(EPSILON_M).points().map(|p| projection.unproject(p)).collect()
     }
+}
+
+/// The waypoints of a finger's `line`, drawn to within `precision` metres.
+pub fn drawn(line: &[Waypoint], precision: f64) -> Vec<Waypoint> {
+    let Some(&first) = line.first() else { return Vec::new() };
+    let projection = Projection::new(first);
+    let line: LineString = line.iter().map(|&w| projection.project(w)).collect();
+    line.simplify(precision.max(EPSILON_M)).points().map(|p| projection.unproject(p)).collect()
+}
+
+/// How long `line` is (m).
+pub fn length(line: &[Waypoint]) -> f64 {
+    let Some(&first) = line.first() else { return 0.0 };
+    let projection = Projection::new(first);
+    line.windows(2).map(|w| Euclidean.distance(projection.project(w[0]), projection.project(w[1]))).sum()
 }
 
 /// Where the path, after `MIN_LOOP_M`, comes nearest its start while within `LOOP_GAP_M` of it.
@@ -85,6 +100,17 @@ impl FixConsumer for Trace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_drawn_line_keeps_its_corners_only() {
+        let at = |x: f64, y: f64| Waypoint::new(6.0 + x * 1e-5, 49.5 + y * 1e-5);
+        // East 100 steps, a wobble of a few cm on the way, then north 100.
+        let line: Vec<_> = (0..=100).map(|i| at(f64::from(i), f64::from(i % 2) * 0.05)).chain((1..=100).map(|i| at(100.0, f64::from(i)))).collect();
+        let drawn = drawn(&line, 0.5);
+        assert_eq!(drawn.len(), 3);
+        assert!((length(&drawn) - length(&line)).abs() < 2.0, "{} {}", length(&drawn), length(&line));
+        assert_eq!(length(&[]), 0.0);
+    }
     use crate::{
         track::{Track, TrackShape, correlator::tests::{around, fix, square}, import::looks_closed},
     };

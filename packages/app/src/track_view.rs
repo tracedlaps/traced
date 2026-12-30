@@ -1,18 +1,16 @@
-//! A track drawn on a canvas, in the theme's colours: outline, sectors, gates and travel arrows.
+//! A track drawn on a canvas: the road, its sectors and gates.
 //! Its lines are worked out once per track, no finer than they're seen: Rune works a translucent stroke out again
 //! from every point, whenever it's painted. Stroke widths are in points whatever the zoom.
 
 use std::sync::{Arc, Mutex, Weak};
 
 use geo::{LineString, Simplify};
-use rune::{Curve, Cx, El, LineCap, Path, Shape, ShapeGradient, canvas, canvas_with, el};
-use traced_core::track::{LiveStatus, Track};
+use rune::{Color, Curve, El, LineCap, Path, Shape, canvas, canvas_with, el};
+use traced_core::track::{LiveSessionSnapshot, LiveStatus, Track};
 
 use crate::{
     layout::{Layout, SvgPoint},
-    prefs::MapView,
     recorder::Recorder,
-    state::State,
     theme::Palette,
 };
 
@@ -37,25 +35,40 @@ fn simplified(path: &Path, within: f64) -> Path {
 }
 
 /// How large `thumb` is, and how far its lines may be off: under half a pixel on a phone.
-const THUMB_SIZE: [f32; 2] = [64.0, 48.0];
+const THUMB_SIZE: [f32; 2] = [72.0, 56.0];
 const THUMB_OFF: f64 = 0.1;
-/// How far (m) the others' may be off: a fifth of a point at the closest `MapView::Follow` gets.
+/// How far (m) the others' may be off: under a fifth of a point as large as they're drawn.
 const OFF: f64 = 0.1;
 
-/// Stroke widths, and the opacity of the sectors not highlighted. A width of 0 draws nothing.
+/// Stroke widths. A width of 0 draws nothing.
 struct Strokes {
     outline: f32,
     sector: f32,
-    faint: f32,
     gate: f32,
     boundary: f32,
-    arrow: f32,
 }
 
-const THUMB: Strokes = Strokes { outline: 3.0, sector: 3.0, faint: 0.9, gate: 0.0, boundary: 0.0, arrow: 0.0 };
-const WHOLE: Strokes = Strokes { outline: 6.0, sector: 6.0, faint: 0.35, gate: 2.0, boundary: 3.0, arrow: 2.0 };
-const FOLLOW: Strokes = Strokes { outline: 18.0, sector: 10.0, faint: 0.35, gate: 3.0, boundary: 5.0, arrow: 2.0 };
-const CURRENT: f32 = 0.9;
+const THUMB: Strokes = Strokes { outline: 0.0, sector: 3.5, gate: 0.0, boundary: 0.0 };
+const WHOLE: Strokes = Strokes { outline: 13.0, sector: 5.5, gate: 2.0, boundary: 3.5 };
+/// A replay's.
+const RUN: Strokes = Strokes { outline: 15.0, sector: 7.0, gate: 2.5, boundary: 4.0 };
+
+/// Each sector's colour: how it went once driven, plain while driven, faint before; plain too with no lap running.
+fn paces(p: &Palette, session: Option<&LiveSessionSnapshot>) -> Vec<Color> {
+    let Some((session, current)) = session.and_then(|s| match s.status {
+        LiveStatus::Armed => None,
+        LiveStatus::InProgress { sector, .. } => Some((s, sector)),
+        LiveStatus::Finished => Some((s, s.sectors.len())),
+    }) else {
+        return Vec::new();
+    };
+    let paces = session.sectors.iter().enumerate().map(|(k, s)| match s.and_then(|s| s.pace).filter(|_| k != current) {
+        Some(pace) => p.pace(pace),
+        None if k <= current => p.track,
+        None => p.muted,
+    });
+    paces.collect()
+}
 
 /// From a track's metres to the points of the canvas it's drawn on.
 #[derive(Clone, Copy)]
@@ -128,7 +141,7 @@ impl Drawing {
         s: &Strokes,
         (outline, sectors): (&Path, &[Path]),
         fit: Fit,
-        current: Option<usize>,
+        colors: &[Color],
         gate_half: Option<f64>,
     ) -> Shape {
         let line = |shape: Shape, path: &Path, width, cap, color| {
@@ -139,27 +152,25 @@ impl Drawing {
         };
         let mut shape = line(Shape::new(), outline, s.outline, LineCap::Round, p.line);
         for (k, sector) in sectors.iter().enumerate() {
-            let color = p.sectors[k % 4].alpha(if current == Some(k) { CURRENT } else { s.faint });
-            shape = line(shape, sector, s.sector, LineCap::Butt, color);
+            shape = line(shape, sector, s.sector, LineCap::Round, colors.get(k).copied().unwrap_or(p.track));
         }
-        for &((x, y), (dx, dy), boundary) in &self.layout.gates {
+        for &((x, y), (dx, dy), boundary) in self.layout.gates.iter().filter(|_| s.gate > 0.0) {
             let k = gate_half.map_or(1.0, |half| half / dx.hypot(dy));
             let (a, b) = (fit.at((x - dx * k, y - dy * k)), fit.at((x + dx * k, y + dy * k)));
-            let (width, color) = if boundary { (s.boundary, p.fg) } else { (s.gate, p.muted) };
-            shape = shape.segment(a, b, width, LineCap::Butt, color);
+            shape = shape.segment(a, b, if boundary { s.boundary } else { s.gate }, LineCap::Butt, p.fg);
         }
-        self.arrows.iter().fold(shape, |shape, arrow| line(shape, arrow, s.arrow, LineCap::Round, p.muted))
+        shape
     }
 }
 
-/// `track` whole and centred, sector `current` highlighted; `over` draws on top, placing points with `Fit::at`.
+/// `track` whole and centred, sector `k` in `colors[k]` if given; `over` draws on top, placing points with `Fit::at`.
 /// As tall as its width asks for, unless sized.
-pub fn track_view(p: &'static Palette, track: &Arc<Track>, current: Option<usize>, over: impl Fn(Shape, Fit) -> Shape + 'static) -> El {
+pub fn track_view(p: &'static Palette, track: &Arc<Track>, colors: Vec<Color>, over: impl Fn(Shape, Fit) -> Shape + 'static) -> El {
     let d = Drawing::of(track);
     let view_box @ [_, _, w, h] = d.layout.view_box;
     canvas_with(move |size, _| {
         let fit = Fit::whole(view_box, size);
-        over(d.draw(p, &WHOLE, (&d.outline, &d.sectors), fit, current, Some(d.layout.gate_half())), fit)
+        over(d.draw(p, &WHOLE, (&d.outline, &d.sectors), fit, &colors, Some(d.layout.gate_half())), fit)
     })
     .aspect_ratio((w / h) as f32)
     .role("img")
@@ -170,59 +181,38 @@ pub fn track_view(p: &'static Palette, track: &Arc<Track>, current: Option<usize
 pub fn thumb(p: &'static Palette, track: &Arc<Track>) -> El {
     let d = Drawing::of(track);
     let [w, h] = THUMB_SIZE;
-    canvas_with(move |size, _| d.draw(p, &THUMB, (&d.small.0, &d.small.1), Fit::whole(d.layout.view_box, size), None, None))
+    canvas_with(move |size, _| d.draw(p, &THUMB, (&d.small.0, &d.small.1), Fit::whole(d.layout.view_box, size), &[], None))
         .size(w, h)
         .cache()
         .a11y_hidden()
 }
 
-/// The track being timed, filling its place, with where the run is on it: whole, or following the position
-/// at a scale from the width alone, so it holds while what's around grows and shrinks. It glides without a rebuild.
-pub fn live_track(p: &'static Palette, cx: &mut Cx<State>, recorder: &Recorder, view: MapView) -> Option<El> {
-    const KEY: &str = "live-track";
+/// The whole track being timed, `width` wide and no taller than `max_h`, with an arrow where the run is, pointing where
+/// it's going. It glides without a rebuild.
+pub fn run_map(p: &'static Palette, recorder: &Recorder, width: f32, max_h: f32) -> Option<El> {
     let run = recorder.run.as_ref()?;
     let track = run.track.as_ref()?;
-    let current = match run.session?.status {
-        LiveStatus::InProgress { sector, .. } => Some(sector),
-        _ => None,
-    };
-    // A replay's fixes come its speed times as often.
-    let glide = Curve::linear((1.0 / run.clock.speed()) as f32);
     let d = Drawing::of(track);
-    let ([x, y, w, h], start) = (d.layout.view_box, d.layout.gates[0].0);
-    let dot = |r: f32| {
-        let dot = el().size(2.0 * r, 2.0 * r).radius(r).fill(p.accent).border(2.0, p.bg).pin(Some(-r), Some(-r), None, None);
-        run.fix.map(|_| dot)
-    };
-    let map = el().key(KEY).w_full().h_full().clip_rounded(0.0);
-    Some(
-        match view {
-            MapView::Overview => {
-                let fit = Fit::whole(d.layout.view_box, cx.layout_size(KEY).unwrap_or_default());
-                let at = recorder.live.dot.fit(fit.scale, fit.origin, start).smooth_with(glide);
-                let whole = track_view(p, track, current, |shape, _| shape).w_full().h_full();
-                map.child(whole).children(dot(d.layout.dot_r as f32 * fit.scale).map(|dot| dot.live_offset(at)))
-            }
-            MapView::Follow => {
-                let width = cx.layout_with(KEY, |r| r[2]).unwrap_or_default();
-                let scale = width / d.layout.follow_window() as f32;
-                let fit = Fit { scale, origin: [-x as f32 * scale, -y as f32 * scale] };
-                // The track moves under a still dot in the middle, the way opposite the position's.
-                let at = recorder.live.dot.fit(-scale, fit.origin.map(|o| -o), start).smooth_with(glide);
-                let whole = canvas(d.draw(p, &FOLLOW, (&d.outline, &d.sectors), fit, current, None))
-                    .key("track")
-                    .size(w as f32 * scale, h as f32 * scale);
-                let middle = el().size(0.0, 0.0).child(whole.absolute(0.0, 0.0).live_offset(at)).children(dot(width / 40.0));
-                let edge = canvas_with(|[w, h], _| {
-                    let (centre, fade) = ([w / 2.0, h / 2.0], [(0.65, p.bg.alpha(0.0)), (1.0, p.bg)]);
-                    Shape::new().rect_gradient([0.0, 0.0, w, h], ShapeGradient::radial(centre, centre, fade))
-                });
-                map.center().child(middle).child(edge.pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
-            }
-        }
-        .role("img")
-        .label(track.name.clone()),
-    )
+    let view_box @ [_, _, w, h] = d.layout.view_box;
+    let size @ [width, height] = [width, (width * (h / w) as f32).min(max_h)];
+    let fit = Fit::whole(view_box, size);
+    let whole = canvas(d.draw(p, &RUN, (&d.outline, &d.sectors), fit, &paces(p, run.session.as_ref()), Some(d.layout.gate_half())))
+        .size(width, height);
+    // A replay's fixes come its speed times as often.
+    let glide = |secs: f64| Curve::linear((secs / run.clock.speed()) as f32);
+    let arrow = run.fix.map(|_| {
+        let dot = &recorder.live.dot;
+        let at = dot.fit(fit.scale, fit.origin, d.layout.gates[0].0).smooth_with(glide(1.0));
+        let shape = Path::from_svg("M20 1L34.8 35.6L20 28L5.2 35.6Z");
+        let shape = Shape::new().stroke_path(&shape, 6.0, LineCap::Round, p.bg).fill_path(&shape, p.accent);
+        canvas(shape)
+            .key("arrow")
+            .size(40.0, 40.0)
+            .absolute(-20.0, -20.0)
+            .live_offset(at)
+            .live_rotation(dot.heading.smooth_with(glide(0.3)))
+    });
+    Some(el().size(width, height).shrink_by(0.0).child(whole).children(arrow).role("img").label(track.name.clone()))
 }
 
 #[cfg(test)]
@@ -233,33 +223,34 @@ mod tests {
     use crate::{
         recorder::{Kind, Run},
         scenes,
-        state::Route,
+        state::{Route, State},
         test,
         units::Units,
     };
 
     #[test]
-    fn the_track_glides_under_the_dot_without_a_rebuild() {
+    fn the_arrow_glides_and_turns_without_a_rebuild() {
         let mut rt = test::app();
-        let live = scenes::all().iter().find(|(name, _)| *name == "live").unwrap().1;
-        live(&mut rt.state);
+        let replay = scenes::all().iter().find(|(name, _)| *name == "live-replay").unwrap().1;
+        replay(&mut rt.state);
         rt.frame(0.0);
-        let track = |rt: &rune::Runtime<State>| rt.elements().into_iter().find(|e| e.key.as_deref() == Some("track")).unwrap().rect;
-        let (from, commits) = (track(&rt), rt.stats.commits);
+        let middle = |rt: &rune::Runtime<State>| {
+            let [x, y, w, h] = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("arrow")).unwrap().rect;
+            [x + w / 2.0, y + h / 2.0]
+        };
+        let (from, commits, heading) = (middle(&rt), rt.stats.commits, rt.state.recorder.live.dot.heading.get());
         let run = rt.state.recorder.run.as_mut().unwrap();
-        let at = run.track.as_ref().unwrap().point_at(230.0);
+        let at = run.track.as_ref().unwrap().point_at(530.0);
         run.fix = Some(GPSFix { latitude: at.y(), longitude: at.x(), ..Default::default() });
         rt.state.recorder.show(Units::Metric);
-        let moved: Vec<_> = [0.1, 0.6, 1.2, 1.3]
-            .map(|t| {
-                rt.frame(t);
-                let to = track(&rt);
-                (to[0] - from[0]).hypot(to[1] - from[1])
-            })
-            .into();
-        // Still going after half a second, there after one: 30 m at 380 points to 200 m, less the bend.
-        assert!(moved[1] > moved[0] && moved[2] > moved[1] && moved[2] == moved[3], "{moved:?}");
-        assert!((50.0..57.0).contains(&moved[3]), "{moved:?}");
+        // At 2×, there after half a second.
+        let moved = [0.05, 0.3, 0.6, 0.7].map(|t| {
+            rt.frame(t);
+            let to = middle(&rt);
+            (to[0] - from[0]).hypot(to[1] - from[1])
+        });
+        assert!(moved[1] > moved[0] && moved[2] > moved[1] && (moved[2] - moved[3]).abs() < 0.01, "{moved:?}");
+        assert_ne!(rt.state.recorder.live.dot.heading.get(), heading);
         assert_eq!(rt.stats.commits, commits);
     }
 
@@ -300,12 +291,10 @@ mod tests {
         rt.state.saved_tracks.push(long.clone());
         let thumb = drawn(&mut rt) - without;
         assert!((50..600).contains(&thumb), "{thumb}");
-        rt.state.recorder.run = Some(Run::still(Kind::Recording, Some(long)));
+        rt.state.recorder.run = Some(Run::still(Kind::Replay(Default::default(), Arc::default()), Some(long)));
+        rt.state.recorder.run.as_mut().unwrap().session = Some(Default::default());
         rt.state.show(Route::Live);
-        for view in [MapView::Overview, MapView::Follow] {
-            rt.state.live_map = view;
-            let live = drawn(&mut rt);
-            assert!((500..5000).contains(&live), "{live}");
-        }
+        let replay = drawn(&mut rt);
+        assert!((500..5000).contains(&replay), "{replay}");
     }
 }

@@ -1,8 +1,8 @@
 //! The track being edited: waypoints with its gates on some of them, and the edits the map makes.
 
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, mem};
 
-use traced_core::track::{import, Track, TrackBuildError, TrackBuilder, TrackShape, Waypoint};
+use traced_core::track::{align, import, Track, TrackBuildError, TrackBuilder, TrackShape, Waypoint};
 use uuid::Uuid;
 
 /// What tapping does.
@@ -112,6 +112,37 @@ impl Draft {
             if !t.is_empty() && !self.tags.contains(&t) {
                 self.tags.push(t);
             }
+        }
+    }
+
+    /// On the middle of `roads`, its gates staying on waypoints, and how far (m) those moved: typically, and at most.
+    /// `None` if no road runs along it.
+    pub fn aligned(&self, roads: &[Vec<Waypoint>]) -> Option<(Self, f64, f64)> {
+        let mut pinned = self.sectors.clone();
+        pinned.insert(self.start);
+        if !self.closed {
+            pinned.insert(self.finish);
+        }
+        let a = align::align(&self.waypoints, self.closed, &pinned, roads)?;
+        let to = |i: usize| a.pinned.get(&i).copied().unwrap_or(0);
+        let mut draft = Self {
+            start: to(self.start),
+            finish: if self.closed { a.waypoints.len() - 1 } else { to(self.finish) },
+            sectors: self.sectors.iter().map(|&i| to(i)).collect(),
+            waypoints: a.waypoints,
+            ..self.clone()
+        };
+        draft.sectors.retain(|&i| i != draft.start && (draft.closed || i != draft.finish));
+        Some((draft, a.typical_m, a.most_m))
+    }
+
+    /// Goes on along `line`; the first one makes the track, a loop if it comes back to its start.
+    pub fn extend(&mut self, line: Vec<Waypoint>) {
+        if self.waypoints.is_empty() {
+            let (name, tags) = (mem::take(&mut self.name), mem::take(&mut self.tags));
+            *self = Self { uuid: self.uuid, tags, ..Self::imported(name, line) };
+        } else {
+            line.into_iter().for_each(|w| self.insert(self.waypoints.len(), w));
         }
     }
 
@@ -259,6 +290,37 @@ pub(crate) mod tests {
         }
         assert_eq!((draft.start, draft.finish), (0, 2));
         assert!(draft.builder(false).build().is_ok());
+    }
+
+    #[test]
+    fn aligning_keeps_the_gates_on_waypoints() {
+        for spec in presets() {
+            let draft = Draft::from_spec(&spec);
+            // A road along it, a metre or so to the east.
+            let mut road: Vec<_> = draft.waypoints.iter().map(|w| Waypoint::new(w.x() + 2e-5, w.y())).collect();
+            if draft.closed {
+                road.push(road[0]);
+            }
+            let (aligned, typical, most) = draft.aligned(&[road]).unwrap();
+            assert!(typical <= most && most < 2.0, "{typical} {most}");
+            assert_eq!(aligned.sectors.len(), 2);
+            let (was, now) = (draft.build().unwrap(), aligned.build().unwrap());
+            for (a, b) in was.sectors().zip(now.sectors()) {
+                assert!((a.length - b.length).abs() < 6.0, "{} {}", a.length, b.length);
+            }
+            assert!(draft.aligned(&[]).is_none());
+        }
+    }
+
+    #[test]
+    fn lines_make_a_track_and_go_on_from_its_end() {
+        let mut draft = Draft { name: "Yard".into(), ..Draft::default() };
+        draft.extend((0..3).map(p).collect());
+        draft.extend((3..5).map(p).collect());
+        assert_eq!((draft.name.as_str(), draft.closed, draft.finish, draft.waypoints.len()), ("Yard", false, 4, 5));
+        let mut round = Draft::default();
+        round.extend(vec![p(0), p(1), p(2), p(0)]);
+        assert!(round.closed);
     }
 
     #[test]

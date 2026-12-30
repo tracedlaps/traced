@@ -268,3 +268,65 @@ notifications-recording = While you record, a silent notification shows Traced i
 notifications-back = Tap it to get back to your session.
 tutorial = Tutorial
 tutorial-replay = Show the tutorial again
+
+## Timing board and editor
+back = Back
+gps-short = GPS ±{ $accuracy }
+ahead-of-best = Ahead of your best
+behind-best = Behind your best
+no-best-yet = No best lap yet
+last-lap-title = Last lap
+speedometer-about = Top speed, average, distance and G-forces. No track needed.
+laps = Laps
+lap-count = { $count ->
+    [one] 1 lap
+   *[other] { $count } laps
+}
+run = Run
+best-lap-n = Best lap · lap { $n }
+new-personal-best = New personal best
+personal-best-short = Personal best
+overall-best = Overall best
+slower = Slower
+on-time = on { $time }
+top-speed = top { $speed }
+short-braking = Braking
+short-accelerating = Accel.
+short-left = Left
+short-right = Right
+short-lateral = Lateral
+braking-zones-title = Braking zones
+pb-braking-point = PB braking point
+create-track-about = Tap or draw it on the map
+record-track-about = Drive or walk it once
+import-a-file = Import a file
+import-about = CSV, GPX or KML
+driven-so-far = driven so far
+drawn-so-far = drawn so far
+waypoint-count = { $count ->
+    [one] 1 waypoint
+   *[other] { $count } waypoints
+}
+free-draw = Free draw
+free-draw-hint = Draw with one finger, move the map with two. Lift any time and go on from the end.
+hint-tap = Tap to add a waypoint, drag one to move it.
+align = Align
+align-title = Align to road
+align-finding = Looking for the road on OpenStreetMap…
+align-none = There is no road on the map along this track.
+align-failed = Couldn't get the road: { $error }
+align-too-long = This track is too long to align.
+align-moved = Moved to the middle of the road: { $typical } typically, { $most } at most.
+align-count = Waypoints: { $before } before, { $after } now.
+align-rest = Parts with no road nearby stay as you drew them.
+before = Before
+after = After
+keep = Keep
+backup-about = Everything lives only on this phone
+restore-about = Replaces every track and recording here
+tutorial-about = Speedometer, lap timer and editor
+safety-about = Safety and your responsibility
+save-gpx-short = Save GPX
+update-available-short = Version { $version } is available
+align-credit = Roads © OpenStreetMap contributors
+level-with-best = Level with your best

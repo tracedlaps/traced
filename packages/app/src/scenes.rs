@@ -27,6 +27,7 @@ pub fn all() -> &'static [Scene] {
             results::SCENES,
             report::SCENES,
             lap_chart::SCENES,
+            laps::SCENES,
             settings::SCENES,
             backup::SCENES,
             updates::SCENES,
@@ -48,7 +49,7 @@ mod tests {
     #[test]
     fn every_scene_lays_out_in_both_themes_and_languages() {
         assert_eq!(all().iter().map(|(n, _)| n).collect::<BTreeSet<_>>().len(), all().len(), "names are unique");
-        for (name, scene) in all() {
+        test::each(all(), |(name, scene)| {
             for (dark, language) in [(true, Language::English), (false, Language::Portuguese)] {
                 for size in [(360.0, 640.0), (412.0, 915.0)] {
                     let mut rt = test::app_at(size, dark);
@@ -58,6 +59,6 @@ mod tests {
                     assert!(rt.elements().len() > 1, "{name}: nothing shown");
                 }
             }
-        }
+        });
     }
 }

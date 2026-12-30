@@ -55,10 +55,6 @@ pub(crate) use choice;
 
 choice!(Theme { System = "system", Light = "light", Dark = "dark" } "theme" in theme);
 choice!(Language { System = "system", English = "en", Portuguese = "pt" } "language" in language);
-choice!(
-    /// The live map: following the dot, or the whole track.
-    MapView { Follow = "follow", Overview = "overview" } "live-map" in live_map
-);
 
 #[cfg(test)]
 mod tests {
@@ -68,11 +64,10 @@ mod tests {
     fn choices_survive_a_reload() {
         let storage = Storage::memory();
         let mut s = State::new(storage.clone());
-        assert_eq!((s.theme, s.language, s.live_map), (Theme::System, Language::System, MapView::Follow));
+        assert_eq!((s.theme, s.language), (Theme::System, Language::System));
         s.choose(Theme::Dark);
-        s.choose(MapView::Overview);
         assert_eq!(storage.setting("theme").as_deref(), Some("dark"));
-        assert_eq!(State::new(storage).live_map, MapView::Overview);
+        assert_eq!(State::new(storage).theme, Theme::Dark);
     }
 
     #[test]
@@ -80,7 +75,6 @@ mod tests {
         for (option, _) in Theme::OPTIONS {
             assert!(!option.label().is_empty());
         }
-        assert_eq!(MapView::Follow.label(), "Follow me");
         assert_eq!(Language::Portuguese.label(), "Português");
     }
 }

@@ -12,7 +12,7 @@ use crate::{
     state::{Route, State},
     theme::{self, ICON, Palette, theme},
     update::Release,
-    widgets::{icon, icons},
+    widgets::{self, icon, icons},
 };
 
 /// The tabs' own screens, in the bar's order.
@@ -45,6 +45,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         match *s.route() {
             Route::History => history::view(s, cx),
             Route::SavedResults(_) => saved_results::view(s, cx),
+            Route::Laps(_) => laps::view(s, cx),
             Route::Speed => speed::view(s, cx),
             Route::Tracks => tracks::view(s, cx),
             Route::ShareTrack(_) => share::view(s, cx),
@@ -70,58 +71,73 @@ fn around(s: &State, cx: &mut Cx<State>, screen: El) -> El {
     if !bare && s.recorder.guide.is_none() && TABS.contains(&route) {
         slid = slid.on_drag(swipe).claims_drag_axis(true).touch_drag_axis(true);
     }
+    let wide = widgets::wide(cx);
+    // Keyed, or what one screen has would turn into what the next does.
+    let screen = col().key(format!("{route:?}")).grow(1.0).min_h(0.0).child(screen);
     let screen = slid.child(col().grow(1.0).min_h(0.0).live_offset(&s.shell.enter).child(screen));
-    col()
-        .grow(1.0)
-        .min_h(0.0)
-        .instant_changes()
+    let shell = col().grow(1.0).min_h(0.0);
+    // Nothing moves by itself while driving.
+    let shell = if route == Route::Live { shell.instant_changes() } else { shell };
+    shell
         .pt(top)
         .pr(right)
         .pb(bottom.max(keyboard))
         .pl(left)
-        .children((!bare).then(|| bar(s, p, route)).flatten())
-        .child(screen)
+        // Turning the phone moves the tabs alone: rebuilt, a screen would start over what it does once shown.
+        .child(
+            row()
+                .grow(1.0)
+                .min_h(0.0)
+                .children((!bare && wide).then(|| tabs(p, route, true).key("rail")))
+                .child(col().key("main").grow(1.0).min_w(0.0).children((!bare).then(|| bar(s, p, route)).flatten()).child(screen)),
+        )
         // The keyboard takes its place.
-        .children((!bare && keyboard == 0.0).then(|| tabs(p, route)))
+        .children((!bare && !wide && keyboard == 0.0).then(|| tabs(p, route, false)))
 }
 
 /// The way back to a running recording or replay, or else to a newer release, until it's followed.
 fn bar(s: &State, p: &Palette, route: Route) -> Option<El> {
-    let (label, fill, to) = if s.recorder.replaying().is_some() {
-        (t!("back-to-replay"), p.stop, Route::Live)
+    let (label, fill, ink, to) = if s.recorder.replaying().is_some() {
+        (t!("back-to-replay"), p.stop, p.on_stop, Route::Live)
     } else if s.recorder.recording() {
-        (t!("back-to-live"), p.stop, Route::Live)
+        (t!("back-to-live"), p.stop, p.on_stop, Route::Live)
     } else {
         let Release { version, .. } =
             s.releases.as_ref()?.as_ref().ok()?.first().filter(|_| !s.shell.seen_update && route != Route::Settings)?;
-        (t!("update-available", version: version.clone()), p.accent, Route::Settings)
+        (t!("update-available", version: version.clone()), p.accent, p.on_accent, Route::Settings)
     };
-    let words = text(label.clone()).font(theme::h3()).color(p.on_accent).wrap().align(Align::Center).shrink();
+    let words = text(label.clone()).font(theme::h3()).color(ink).wrap().align(Align::Center).shrink();
     Some(el().center().padding(10.0).fill(fill).role("button").label(label).child(words).on_press(move |s: &mut State| {
         s.shell.seen_update |= to == Route::Settings;
         s.push(to);
     }))
 }
 
-fn tabs(p: &Palette, route: Route) -> El {
+/// Along the bottom, or down the left of a `wide` screen.
+fn tabs(p: &Palette, route: Route, wide: bool) -> El {
     let tab = |(to, d, label): (Route, &str, String)| {
         let active = route.tab() == Some(to);
         let glyph = if active {
-            // Raised out of the bar.
+            // Raised out of the bar, over the screen.
+            let [x, y] = if wide { [-5.0, -16.0] } else { [-16.0, -32.0] };
             let raised = el().size(56.0, 56.0).radius(28.0).center().fill(p.accent).shadow(2.0, 8.0, p.shadow);
-            el().size(ICON, ICON).child(raised.child(icon(d, 28.0, p.on_accent)).pin(Some(-16.0), Some(-32.0), None, None))
+            el().size(ICON, ICON).child(raised.child(icon(d, 28.0, p.on_stop)).pin(Some(x), Some(y), None, None))
         } else {
             icon(d, ICON, p.muted)
         };
-        let words = text(label.clone()).font(theme::tab_label()).color(if active { p.accent } else { p.muted });
+        let words = text(label.clone()).font(theme::tab_label(active)).color(if active { p.accent_ink } else { p.muted });
+        let [above, below] = if wide { [0.0; 2] } else { [8.0, 12.0] };
         col()
             .grow(1.0)
             .flex_basis(0.0)
             .items_center()
+            .justify_center()
             .gap(2.0)
-            .py(8.0)
+            .pt(above)
+            .pb(below)
             .child(glyph)
-            .child(words)
+            // Beside the circle there's no room for it.
+            .children((!wide || !active).then_some(words))
             .role("tab")
             .label(label)
             .a11y_selected(active)
@@ -134,7 +150,11 @@ fn tabs(p: &Palette, route: Route) -> El {
         (Route::Import, icons::PENCIL, t!("tab-editor")),
         (Route::Settings, icons::SLIDERS, t!("tab-settings")),
     ];
-    col().child(el().h(1.0).fill(p.line)).child(row().role("tablist").children(tabs.map(tab)))
+    let list = if wide { col().w(68.0).py(10.0) } else { row() };
+    let line = if wide { el().w(1.0) } else { el().h(1.0) }.fill(p.line);
+    let (list, bar) = (list.role("tablist").children(tabs.map(tab)), if wide { row().shrink_by(0.0) } else { col() });
+    // The circle is over the line and the screen.
+    if wide { bar.child(list.paint_order(1)).child(line).paint_order(1) } else { bar.child(line).child(list) }
 }
 
 /// The screen moves with the finger; let go far enough, it slides out and the next tab in.
@@ -226,6 +246,33 @@ mod tests {
         }
         drag(&mut rt, 60.0, MIDDLE, (120.0, 0.0), true);
         test::until(&mut rt, |s| *s.route() == Route::Import);
+    }
+
+    #[test]
+    fn on_its_side_the_tabs_go_down_the_left() {
+        let mut rt = test::app_at((792.0, 360.0), true);
+        rt.set_safe_area([24.0, 0.0, 16.0, 40.0]);
+        rt.state.show(Route::Speed);
+        for (tab, route) in ["History", "Tracks", "Speed", "Editor", "Settings"].into_iter().zip(TABS) {
+            rt.frame(0.0);
+            rt.click_by_role("tab", tab);
+            assert_eq!(*rt.state.route(), route);
+            rt.frame(1.0);
+            let all = rt.elements();
+            for [x, y, w, h] in all.iter().filter(|e| e.role == "tab").map(|e| e.rect) {
+                assert!(x >= 40.0 && x + w <= 110.0 && y >= 24.0 && y + h <= 344.0, "{tab}: {x} {y} {w} {h}");
+            }
+            assert!(all.iter().filter(|e| e.role == "heading").all(|e| e.rect[0] >= 110.0), "{tab}");
+        }
+        // The camera's on the other side.
+        rt.set_safe_area([24.0, 40.0, 16.0, 0.0]);
+        rt.frame(2.0);
+        assert!(rt.elements().iter().filter(|e| e.role == "tab").all(|e| e.rect[0] < 1.0));
+        rt.state.show(Route::Live);
+        rt.invalidate();
+        // They fade out.
+        (0..60).for_each(|i| _ = rt.frame(3.0 + f64::from(i) / 60.0));
+        assert!(!rt.elements().iter().any(|e| e.role == "tab"));
     }
 
     #[test]

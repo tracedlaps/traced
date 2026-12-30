@@ -1,11 +1,14 @@
-//! Every colour, text style and size in the app, from `main.css`, `map.css` and the share card.
+//! Every colour, text style and size in the app.
 //! Change a colour here and it changes everywhere; nothing else may name one (a test checks).
 
-use std::cell::Cell;
+use std::{cell::Cell, cmp::Ordering};
 
-use rune::{Color, Cx, TextStyle};
+use chrono::TimeDelta;
+use rune::{Color, Cx, Family, TextStyle};
 
-use crate::{prefs::Theme, state::State};
+use traced_core::timing::Pace;
+
+use crate::{prefs::Theme, state::State, units::side};
 
 /// The colours of one appearance.
 pub struct Palette {
@@ -13,27 +16,58 @@ pub struct Palette {
     pub fg: Color,
     /// Secondary text, inactive tabs.
     pub muted: Color,
-    /// Borders, dividers, tag and row fills.
+    /// Borders, dividers, tag and row fills, the road under a track.
     pub line: Color,
+    /// Boxes set off from the background.
+    pub card: Color,
     pub accent: Color,
-    /// Text and icons on `accent` or `stop`.
+    /// `accent` for words, readable on `bg`.
+    pub accent_ink: Color,
+    /// Text and icons on `accent`.
     pub on_accent: Color,
-    /// Stop buttons, errors, braking.
+    /// Deleting, the mark on Stop, errors, braking.
     pub stop: Color,
-    /// Pace only: faster than the best.
+    /// Text on `stop`, and the icon raised out of the tab bar.
+    pub on_stop: Color,
+    /// Pace only: faster than the best lap.
     pub ahead: Color,
-    /// Pace only: slower than the best.
+    /// Pace only: slower than the best lap.
     pub behind: Color,
-    /// Sector identity only, never pace: sector `k` is `sectors[k % 4]`.
-    pub sectors: [Color; 4],
+    /// Pace only: the fastest ever in a sector.
+    pub fastest: Color,
+    /// Text on the pace colours.
+    pub on_pace: Color,
+    /// A track where there's no pace to show.
+    pub track: Color,
+    /// The speedometer's top speed mark. No green: beside the orange arc, colour-blind drivers couldn't tell them apart.
+    pub top_speed: Color,
     pub shadow: Color,
     pub map: MapColors,
-    pub card: CardColors,
+    pub share: CardColors,
+}
+
+impl Palette {
+    /// Ahead of what it's against or behind it, or neither.
+    pub fn gap(&self, d: TimeDelta) -> Color {
+        match side(d) {
+            Ordering::Less => self.ahead,
+            Ordering::Equal => self.fg,
+            Ordering::Greater => self.behind,
+        }
+    }
+
+    pub fn pace(&self, pace: Pace) -> Color {
+        match pace {
+            Pace::Fastest => self.fastest,
+            Pace::Ahead => self.ahead,
+            Pace::Behind => self.behind,
+        }
+    }
 }
 
 /// What's drawn over map imagery, the same in both appearances.
 pub struct MapColors {
-    /// Under the sectors, and the part of a replay still ahead.
+    /// Under the track, and the part of a replay still ahead.
     pub faint: Color,
     /// Gates, handle borders, the dot's ring.
     pub light: Color,
@@ -59,6 +93,8 @@ pub struct CardColors {
 // A colour with more than one use is named here, once.
 /// The brand. The share card and the map follow it too.
 const ACCENT: Color = rgb(0xea580c);
+/// `ACCENT` for words on dark.
+const ORANGE: Color = rgb(0xfb7a2e);
 const RED: Color = rgb(0xdc2626);
 const WHITE: Color = rgb(0xffffff);
 const BLACK: Color = rgb(0x000000);
@@ -69,6 +105,9 @@ const INK: Color = rgb(0x1c1917);
 /// Secondary text, and borders and fills, on dark.
 const DIM: Color = rgb(0xa8a29e);
 const DARK_LINE: Color = rgb(0x292524);
+const LIGHT_LINE: Color = rgb(0xe7e5e4);
+/// The dark background, and text on what's bright.
+const NIGHT: Color = rgb(0x0c0a09);
 
 const MAP: MapColors = MapColors {
     faint: fade(WHITE, 0.5),
@@ -81,25 +120,45 @@ const MAP: MapColors = MapColors {
 };
 
 const CARD: CardColors =
-    CardColors { bg: rgb(0x111317), pill: DARK_LINE, muted: DIM, fg: PAPER, accent: ACCENT, outline: fade(PAPER, 0.12) };
+    CardColors { bg: rgb(0x111317), pill: DARK_LINE, muted: DIM, fg: PAPER, accent: ORANGE, outline: fade(PAPER, 0.12) };
 
 pub const LIGHT: Palette = Palette {
     bg: PAPER,
     fg: INK,
-    muted: rgb(0x78716c),
-    line: rgb(0xe7e5e4),
+    muted: rgb(0x6b645f),
+    line: LIGHT_LINE,
+    card: WHITE,
     accent: ACCENT,
-    on_accent: WHITE,
+    accent_ink: rgb(0xc2410c),
+    on_accent: NIGHT,
     stop: RED,
-    ahead: rgb(0x16a34a),
+    on_stop: WHITE,
+    ahead: rgb(0x15803d),
     behind: RED,
-    sectors: [rgb(0x2563eb), rgb(0x0891b2), rgb(0x4f46e5), rgb(0x64748b)],
+    fastest: rgb(0x7e22ce),
+    on_pace: WHITE,
+    track: rgb(0x44403c),
+    top_speed: rgb(0x0e7490),
     shadow: fade(BLACK, 0.2),
     map: MAP,
-    card: CARD,
+    share: CARD,
 };
 
-pub const DARK: Palette = Palette { bg: rgb(0x0c0a09), fg: PAPER, muted: DIM, line: DARK_LINE, ..LIGHT };
+pub const DARK: Palette = Palette {
+    bg: NIGHT,
+    fg: PAPER,
+    muted: DIM,
+    line: DARK_LINE,
+    card: rgb(0x1a1715),
+    accent_ink: ORANGE,
+    ahead: rgb(0x22c55e),
+    behind: rgb(0xf03434),
+    fastest: rgb(0xa855f7),
+    on_pace: NIGHT,
+    track: LIGHT_LINE,
+    top_speed: rgb(0x22d3ee),
+    ..LIGHT
+};
 
 /// No colour.
 pub const CLEAR: Color = Color::TRANSPARENT;
@@ -147,10 +206,15 @@ pub const PAD_X: f32 = 16.0;
 pub const PAD_Y: f32 = 24.0;
 pub const RADIUS: f32 = 12.0;
 pub const BORDER: f32 = 2.0;
+/// The height of a main button, and of the others.
+pub const MAIN: f32 = 56.0;
+pub const SIDE: f32 = 48.0;
 /// The smallest side of anything touched.
-pub const TOUCH: f32 = 40.0;
+pub const TOUCH: f32 = 44.0;
 /// Content's widest, except maps.
 pub const MAX_W: f32 = 480.0;
+/// The same of one with two columns.
+pub const WIDE: f32 = 1000.0;
 pub const ICON: f32 = 24.0;
 /// What disabled controls fade to.
 pub const DISABLED: f32 = 0.4;
@@ -162,7 +226,23 @@ pub fn set_text_scale(scale: f32) {
     TEXT_SCALE.set(scale);
 }
 
-/// `size` CSS pixels at `weight`, at the system's text size, lines 1.4 as `main.css`.
+/// Barlow for words; `TITLES` for titles and numbers.
+pub const FONTS: &[&[u8]] = &[
+    include_bytes!("../assets/fonts/Barlow-Regular.ttf"),
+    include_bytes!("../assets/fonts/Barlow-SemiBold.ttf"),
+    SHARE_FONT,
+    include_bytes!("../assets/fonts/BarlowSemiCondensed-Bold.ttf"),
+];
+pub const FAMILIES: (&str, &str) = ("Barlow", "ui-monospace");
+const TITLES: Family = Family::Named("Barlow Semi Condensed");
+/// The share card's.
+pub const SHARE_FONT: &[u8] = include_bytes!("../assets/fonts/BarlowSemiCondensed-SemiBold.ttf");
+
+pub fn text_scale() -> f32 {
+    TEXT_SCALE.get()
+}
+
+/// Words: `size` at `weight` (400 or 600), at the system's text size.
 pub fn text_style(size: f32, weight: f32) -> TextStyle {
     let size = size * TEXT_SCALE.get();
     TextStyle::new(size, weight).lh(size * 1.4)
@@ -173,36 +253,49 @@ pub fn tabular(style: TextStyle) -> TextStyle {
     style.features("'tnum' 1")
 }
 
-/// A number that changes: tabular, on a tight line.
-fn number(size: f32) -> TextStyle {
-    let style = tabular(text_style(size, 700.0));
-    style.lh(style.size * 1.15)
+/// Titles and numbers: `size` at `weight` (600 or 700) whatever the system's text size, on a tight line.
+pub fn fixed(size: f32, weight: f32) -> TextStyle {
+    tabular(TextStyle::new(size, weight).family(TITLES).lh(size * 1.15))
+}
+
+/// `fixed` at the system's text size.
+pub fn number(size: f32, weight: f32) -> TextStyle {
+    fixed(size * TEXT_SCALE.get(), weight)
+}
+
+/// `number`, but no larger than `max`.
+pub fn number_to(size: f32, weight: f32, max: f32) -> TextStyle {
+    fixed((size * TEXT_SCALE.get()).min(max), weight)
 }
 
 pub fn body() -> TextStyle {
     text_style(16.0, 400.0)
 }
 pub fn small() -> TextStyle {
-    text_style(13.6, 400.0)
+    text_style(14.0, 400.0)
 }
 pub fn h1() -> TextStyle {
-    text_style(24.0, 700.0)
+    number(28.0, 700.0)
 }
 pub fn h2() -> TextStyle {
-    text_style(17.6, 700.0)
+    text_style(18.0, 600.0)
 }
 pub fn h3() -> TextStyle {
-    text_style(16.0, 700.0)
+    text_style(16.0, 600.0)
+}
+/// A label above a number.
+pub fn label() -> TextStyle {
+    text_style(15.0, 600.0)
 }
 /// An empty state's title.
 pub fn strong() -> TextStyle {
-    text_style(20.0, 700.0)
+    number(24.0, 700.0)
 }
 pub fn button() -> TextStyle {
-    let style = text_style(17.6, 600.0);
+    let style = text_style(18.0, 600.0);
     style.lh(style.size * 1.2)
 }
-/// One of a row of options.
+/// One of a row of options, and a button that isn't the main one.
 pub fn choice() -> TextStyle {
     let style = text_style(16.0, 600.0);
     style.lh(style.size * 1.2)
@@ -211,33 +304,17 @@ pub fn tab() -> TextStyle {
     text_style(12.0, 400.0)
 }
 /// `size` until the system's text makes it `max`.
-fn capped(size: f32, max: f32) -> TextStyle {
+fn capped(size: f32, max: f32, weight: f32) -> TextStyle {
     let size = (size * TEXT_SCALE.get()).min(max);
-    TextStyle::new(size, 400.0).lh(size * 1.4)
+    TextStyle::new(size, weight).lh(size * 1.4)
 }
 /// A tab's name. Five of them share the width.
-pub fn tab_label() -> TextStyle {
-    capped(12.0, 15.6)
+pub fn tab_label(active: bool) -> TextStyle {
+    capped(12.0, 15.6, if active { 600.0 } else { 400.0 })
 }
 /// A chart's numbers, which have the room the drawing leaves them.
 pub fn axis() -> TextStyle {
-    tabular(capped(9.5, 11.5))
-}
-/// The speedometer. It's large already: at the system's text size, three digits wouldn't fit beside the g-dial.
-pub fn speed() -> TextStyle {
-    tabular(TextStyle::new(96.0, 700.0).lh(110.0))
-}
-/// The lap clock.
-pub fn clock() -> TextStyle {
-    number(48.0)
-}
-/// The welcome's lap time.
-pub fn lap() -> TextStyle {
-    number(32.0)
-}
-/// The sector clock and the live delta.
-pub fn split() -> TextStyle {
-    number(28.0)
+    tabular(capped(10.5, 12.0, 600.0).family(TITLES))
 }
 
 #[cfg(test)]
@@ -251,6 +328,7 @@ mod tests {
             assert!((ours.r - theirs.r).abs() < 1e-6, "{v}: {} {}", ours.r, theirs.r);
         }
         assert_eq!(DARK.accent.hex(), "#ea580cff");
+        assert_eq!(DARK.fastest.hex(), "#a855f7ff");
         assert_eq!(LIGHT.bg.hex(), "#fafaf9ff");
     }
 

@@ -152,7 +152,7 @@ fn offline(_: Layer, _: &str, _: rune::image::ConditionalRequest) -> Result<rune
 fn fits_on_opening_and_from_its_button() {
     let mut rt = app();
     let fitted = map(&mut rt).cam;
-    let inside = |[x, y]: [f32; 2]| (47.0..=fitted.size[0] - 47.0).contains(&x) && (47.0..=fitted.size[1] - 47.0).contains(&y);
+    let inside = |[x, y]: [f32; 2]| (23.0..=fitted.size[0] - 83.0).contains(&x) && (75.0..=fitted.size[1] - 83.0).contains(&y);
     assert!((0..points(&rt).len()).all(|i| inside(at(&rt, i))));
     finger(&mut rt, [200.0, 380.0], [20.0, 200.0], 5, true);
     assert_ne!(map(&mut rt).cam, fitted);
@@ -303,7 +303,7 @@ fn a_late_reply_moves_no_other_map() {
 fn a_finger_pans_without_rebuilding_and_the_fling_stops() {
     let mut rt = app();
     let (before, rebuilds) = (map(&mut rt).cam, rt.stats.rebuilds);
-    finger(&mut rt, [250.0, 380.0], [190.0, 320.0], 6, true);
+    finger(&mut rt, [390.0, 200.0], [330.0, 140.0], 6, true);
     assert_ne!(map(&mut rt).fling, [0.0; 2]);
     let (lifted, under) = (map(&mut rt).cam, before.world([200.0, 200.0]));
     assert!(lifted.screen(under)[0] < 145.0);
@@ -386,7 +386,7 @@ fn markers_tap_drag_and_insert() {
     finger(&mut rt, [a[0] + 9.0, a[1]], [a[0] + 49.0, a[1] - 60.0], 5, false);
     let dot = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("point-0")).unwrap().rect;
     let to = [a[0] + 40.0, a[1] - 60.0];
-    assert!(close([dot[0] + 20.0, dot[1] + 20.0], to), "{dot:?} from {a:?}");
+    assert!(close([dot[0] + TOUCH / 2.0, dot[1] + TOUCH / 2.0], to), "{dot:?} from {a:?} to {to:?} {:?}", rt.state.editor.map.cam.size);
     assert_eq!(dot[2].round(), TOUCH);
     assert!(points(&rt)[0] == was, "told once lifted");
     rt.touch(1, TouchPhase::Ended, a[0] + 49.0, a[1] - 60.0, rt.clock());
@@ -553,7 +553,10 @@ fn the_layer_button_names_the_other_and_credits_its_source() {
     assert!(shows(&rt, "Tiles © Esri"));
     rt.click_by_role("button", "Streets");
     frames(&mut rt, 1);
-    assert!(shows(&rt, "© OpenStreetMap contributors") && shows(&rt, "Satellite"));
+    assert!(shows(&rt, "© OpenStreetMap contributors"));
+    rt.click_by_role("button", "Satellite");
+    frames(&mut rt, 1);
+    assert!(shows(&rt, "Tiles © Esri"));
 }
 
 #[test]

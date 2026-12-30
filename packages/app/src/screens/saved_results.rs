@@ -1,4 +1,4 @@
-//! A saved recording: replay, delete, its report, and in debug builds the track it's timed on.
+//! A saved recording: its report, replay, delete, and in debug builds the track it's timed on.
 
 use rune::{Cx, El, col, row};
 use tokio::task::spawn_blocking;
@@ -15,8 +15,8 @@ use crate::{
     scenes::Scene,
     state::{Route, State},
     storage::Storage,
-    theme::{DISABLED, Palette, RADIUS, theme},
-    widgets::{self, Kind, Press, body, button, small},
+    theme::{DISABLED, Palette, RADIUS, SIDE, theme},
+    widgets::{self, Kind, Press, body, button, icons, small},
 };
 
 #[derive(Default)]
@@ -43,41 +43,49 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let timed = r.session.as_ref().and_then(Session::timed);
     let replayed = s.recorder.replaying() == Some(id);
     let (track, whole) = (track_of(&s.saved_tracks, r.session.as_ref()).cloned(), ui.whole);
-    let replay = button(p, Kind::Primary, t!("replay"))
+    let replay = widgets::button_with(p, Kind::Secondary, icons::PLAY, t!("replay"))
         .press_if(!s.recorder.busy(), move |s: &mut State| s.replay(id, track.clone(), timed.filter(|_| !whole)));
     let trim = timed
         .map(|_| widgets::checkbox(p, t!("replay-trim"), !whole).on_press(|s: &mut State| s.saved_results.whole = !s.saved_results.whole));
     // Without a track, where it went; a track's map comes with its braking zones.
+    let wide = widgets::wide(cx);
     let path = s.report.data.as_ref().filter(|d| !d.path.is_empty()).map(|_| {
         // The old app's controls: the layer, "My location" and "Fit track".
         let options = Options { search: false, ..Options::default() };
         let shown = map::map(p, &ui.map, &map::View::default(), options, |s| &mut s.saved_results.map, |_, _| {});
         // The map keeps its drags, so a short screen needs some of the page left under it to scroll by.
         let height = (cx.window_height() * 0.45).min(cx.window_height() - 400.0);
-        col().key("path").h(height).clip_rounded(RADIUS).child(shown)
+        let path = col().key("path").clip_rounded(RADIUS).child(shown);
+        if wide { path.grow(1.0) } else { path.h(height).shrink_by(0.0) }
     });
-    let report = report::view(s, cx, Fixes::Saved(id), r.speedometer, r.session.as_ref(), r.g.as_ref());
+    let [best, laps, figures] =
+        report::view(s, p, Fixes::Saved(id), r.speedometer, r.session.as_ref(), r.g.as_ref(), report::best_size(wide));
 
-    let remove = widgets::section(p).key("remove").children(ui.error.clone().map(|e| widgets::error(p, e)));
-    let remove = match ui.confirm {
-        true => remove
-            .child(widgets::error(p, t!("delete-recording-warning")))
-            .child(button(p, Kind::Stop, t!("delete-recording")).on_press(move |s: &mut State| delete(s, id)))
-            .child(button(p, Kind::Secondary, t!("keep-recording")).on_press(|s: &mut State| s.saved_results.confirm = false)),
-        // Not while it's being replayed.
-        false => remove
-            .child(button(p, Kind::Secondary, t!("delete-recording")).press_if(!replayed, |s: &mut State| s.saved_results.confirm = true)),
-    };
-
-    widgets::page()
-        .child(widgets::h1(p, name(&s.saved_tracks, r.session.as_ref())))
-        .child(small(p, when(r.started_at)))
+    // Not while it's being replayed.
+    let bin = widgets::icon_button(p, icons::TRASH, t!("delete-recording"));
+    let bin = bin.press_if(!replayed, |s: &mut State| s.saved_results.confirm = true);
+    let confirm = ui.confirm.then(|| {
+        let delete = button(p, Kind::Danger, t!("delete-recording")).min_h(SIDE).on_press(move |s: &mut State| delete(s, id));
+        let keep = button(p, Kind::Secondary, t!("keep-recording")).on_press(|s: &mut State| s.saved_results.confirm = false);
+        col().key("remove").gap(12.0).child(widgets::error(p, t!("delete-recording-warning"))).child(widgets::equal_row([keep, delete]))
+    });
+    let title = col().child(widgets::title(p, name(&s.saved_tracks, r.session.as_ref()))).child(small(p, when(r.started_at)));
+    let content = widgets::scroll()
         // Dev builds only: re-times a test recording made on the wrong track.
         .children(cfg!(debug_assertions).then(|| picker(s, p, r, replayed)))
-        .children(r.interrupted.then(|| small(p, t!("interrupted-detail")).color(p.accent)))
-        .child(replay)
-        .children(trim)
-        .child(widgets::scroll().children(path).child(report).child(remove))
+        .children(r.interrupted.then(|| small(p, t!("interrupted-detail")).color(p.accent_ink)));
+    let top = [widgets::top(p, title, (!ui.confirm).then_some(bin))]
+        .into_iter()
+        .chain(confirm)
+        .chain(ui.error.clone().map(|e| widgets::error(p, e)));
+    // Beside what there's most to see of: the laps, or where it went.
+    if wide && (laps.is_some() || path.is_some()) {
+        let content = content.children(best).children(figures).children(trim);
+        let second = laps.map(|laps| widgets::scroll().child(laps)).or(path);
+        return widgets::sides(1.0, col().gap(12.0).children(top).child(content).child(replay), second.unwrap_or_else(col));
+    }
+    let content = content.children(path).children([best, laps, figures].into_iter().flatten()).child(replay).children(trim);
+    widgets::page().children(top).child(content)
 }
 
 fn picker(s: &State, p: &Palette, r: &SavedRecording, replayed: bool) -> El {

@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use rune::{Color, LineCap, Path, Shape};
+use rune::{Color, LineCap, Path, Shape, StrokeStyle};
 use traced_core::track::{Track, Waypoint};
 
 use super::camera::{Camera, World, lerp, world};
@@ -39,8 +39,7 @@ impl Overlay {
 
     pub fn shape(&self, p: &Palette, cam: &Camera) -> Shape {
         let shape = stroke(Shape::new(), cam, self.outline.iter().copied(), 8.0, p.map.faint);
-        let sectors = self.sectors.iter().zip(p.sectors.iter().cycle());
-        let shape = sectors.fold(shape, |s, (line, c)| stroke(s, cam, line.iter().copied(), 5.0, c.alpha(0.9)));
+        let shape = self.sectors.iter().fold(shape, |s, line| stroke(s, cam, line.iter().copied(), 5.0, p.map.light));
         let shape = self.gates.iter().fold(shape, |s, &([a, b], boundary)| {
             let (width, color) = if boundary { (4.0, p.map.dark) } else { (3.0, p.map.light) };
             s.line(cam.screen(a), cam.screen(b), width, LineCap::Butt, color)
@@ -53,6 +52,8 @@ impl Overlay {
 #[derive(Default)]
 pub struct Drive {
     pub path: Vec<World>,
+    /// Drawn dotted.
+    pub dotted: bool,
     pub dot: Option<World>,
     /// When replaying: the index reached, between two points as the dot glides.
     pub behind: Option<f64>,
@@ -66,6 +67,16 @@ impl Drive {
 
     pub fn shape(&self, p: &Palette, cam: &Camera, shape: Shape) -> Shape {
         let path = || self.path.iter().copied();
+        if self.dotted {
+            let points: Vec<_> = path().map(|w| cam.screen(w)).collect();
+            return shape.stroke_styled(
+                points,
+                false,
+                4.0,
+                StrokeStyle::new().with_cap(LineCap::Round).with_dash_array([0.1, 7.0]),
+                p.accent,
+            );
+        }
         let Some(behind) = self.behind else { return stroke(shape, cam, path(), 5.0, p.accent) };
         let shape = stroke(shape, cam, path(), 5.0, p.map.faint);
         stroke(shape, cam, path().take(behind as usize + 1).chain(self.at(behind)), 5.0, p.accent)

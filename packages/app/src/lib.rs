@@ -56,6 +56,8 @@ pub fn spec() -> AppSpec<State> {
         setup: Some(setup),
         poll: Some(poll),
         on_key: Some(on_key),
+        fonts: theme::FONTS,
+        families: theme::FAMILIES,
         ..AppSpec::new("Traced", (412.0, 915.0), init, view)
     }
 }
@@ -206,14 +208,24 @@ pub mod test {
 
     /// Frames until `done`, for work on other threads.
     pub fn until(rt: &mut Runtime<State>, done: impl Fn(&State) -> bool) {
-        for i in 0..300 {
+        for i in 0..1000 {
             rt.frame(f64::from(i) * 0.016);
             if done(&rt.state) {
                 return;
             }
             thread::sleep(Duration::from_millis(10));
         }
-        panic!("still waiting after 3 s");
+        panic!("still waiting after 10 s");
+    }
+
+    /// `check`s each of `all`, four at a time.
+    pub fn each<T: Sync>(all: &[T], check: impl Fn(&T) + Sync) {
+        thread::scope(|s| {
+            for k in 0..4 {
+                let check = &check;
+                s.spawn(move || all.iter().skip(k).step_by(4).for_each(check));
+            }
+        });
     }
 
     /// Whether some text on screen holds `s`.

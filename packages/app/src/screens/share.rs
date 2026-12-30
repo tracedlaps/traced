@@ -9,7 +9,7 @@ use std::{
 };
 
 use resvg::tiny_skia::Pixmap;
-use rune::{Cx, El, Pixels, el};
+use rune::{Cx, El, Pixels, col, el};
 use tokio::task::spawn_blocking;
 use traced_core::{
     timing::best_lap,
@@ -23,9 +23,9 @@ use crate::{
     share,
     state::{Route, State},
     storage::{self, Storage},
-    theme::{RADIUS, theme},
+    theme::{self, GAP, MAX_W, PAD_X, RADIUS, theme},
     units::{lap_time, timed},
-    widgets::{self, Kind, Press, button, checkbox, error, h1, note},
+    widgets::{self, Kind, Press, button, checkbox, error, icons, note},
 };
 
 /// Everything a card shows: it's redrawn when any of it changes.
@@ -79,7 +79,9 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     };
     // While it's redrawn the old one stays, but isn't sent.
     let png = card.as_ref().filter(|(drawn, _)| *drawn == face).and_then(|(_, c)| c.as_ref().ok()).map(|c| c.png.clone());
-    let preview = el().w_full().aspect_ratio(0.8).radius(RADIUS).fill(p.card.bg).role("img").label(track.name.clone());
+    let wide = widgets::wide(cx);
+    let width = if wide { 0.72 * cx.window_height() } else { (cx.window_width().min(MAX_W) - 2.0 * PAD_X).min(0.42 * cx.window_height()) };
+    let preview = el().w(width).self_center().aspect_ratio(0.8).radius(RADIUS).fill(p.share.bg).role("img").label(track.name.clone());
     let preview = match card {
         Some((_, Ok(card))) => preview.pixels(&card.preview),
         _ => preview,
@@ -93,27 +95,33 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         let gpx = !ui.without_gpx;
         [
             checkbox(p, t!("share-with-gpx"), gpx).on_press(|s: &mut State| s.share.without_gpx ^= true),
-            button(p, Kind::Primary, t!("share"))
+            widgets::button_with(p, Kind::Primary, icons::SHARE, t!("share"))
+                .min_h(60.0)
                 .press_if(free && png.is_some(), move |s: &mut State| send(s, &track, png.clone(), gpx, true)),
         ]
     });
     let (image_of, gpx_of) = (track.clone(), track.clone());
     let save_image = button(p, Kind::Secondary, t!("save-image"))
         .press_if(free && png.is_some(), move |s: &mut State| send(s, &image_of, png.clone(), false, false));
-    let save_gpx = button(p, Kind::Secondary, t!("save-gpx")).press_if(free, move |s: &mut State| send(s, &gpx_of, None, true, false));
+    let save_gpx =
+        button(p, Kind::Secondary, t!("save-gpx-short")).press_if(free, move |s: &mut State| send(s, &gpx_of, None, true, false));
+    let (above, beside) = if wide { (None, Some(preview)) } else { (Some(preview), None) };
     let content = widgets::scroll()
-        .child(h1(p, t!("share-track")))
-        .child(preview)
+        .children(above)
         .children(best.map(|_| checkbox(p, t!("share-with-best"), !ui.without_best).on_press(|s: &mut State| s.share.without_best ^= true)))
         .children(share.into_iter().flatten())
-        .child(save_image)
-        .child(save_gpx)
+        .child(widgets::equal_row([save_image, save_gpx]))
         .children(failed.map(|e| error(p, t!("share-failed", error: e))))
         .children(ui.status.as_ref().map(|status| match status {
             Ok(done) => note(p, crate::i18n::tr(done)),
             Err(e) => error(p, t!("share-failed", error: e)),
         }));
-    widgets::page().child(content)
+    let title = widgets::h1(p, t!("share-track")).font(theme::number_to(24.0, 700.0, 32.0));
+    let top = widgets::top(p, title, None);
+    match beside {
+        Some(preview) => widgets::sides(0.8, col().center().child(preview), col().gap(GAP).child(top).child(content)),
+        None => widgets::page().child(top).child(content),
+    }
 }
 
 /// The card as the PNG that will be shared, and that PNG decoded to preview it.
@@ -286,7 +294,7 @@ mod tests {
         rt.state.share.busy = true;
         rt.invalidate();
         rt.frame(11.0);
-        for label in ["Save image", "Save track file (GPX)"] {
+        for label in ["Save image", "Save GPX"] {
             assert_eq!(disabled(&rt, label), Some(true), "{label}");
         }
         for (result, says) in [(Ok(true), Some("Saved.")), (Ok(false), None), (Err("disk full".into()), Some("Couldn't share: disk full"))]

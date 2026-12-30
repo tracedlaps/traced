@@ -5,9 +5,10 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
-use rune::{Cx, El, col, el, row, text};
+use rune::{Cx, El, LiveText, col, el, row, text};
 use traced_core::{
     imu::{GForceSnapshot, GPeaks},
+    speedometer::SpeedometerSnapshot,
     track::Track,
 };
 
@@ -16,10 +17,10 @@ use crate::{
     recorder::Dial,
     scenes::Scene,
     state::State,
-    theme::{self, GAP, Palette, SMALL_GAP, theme},
+    theme::{self, GAP, Palette, RADIUS, SMALL_GAP, theme},
     track_view::track_view,
     tracks::PRESETS,
-    widgets::{self, Kind, Press, button, g_dial, icon, icons},
+    widgets::{self, Gauge, Kind, Press, button, g_dial, icon, icons},
 };
 
 /// The pages of pictures: each one's title and text.
@@ -41,7 +42,6 @@ fn needed(location: Option<Permission>, notifications: bool) -> Vec<Ask> {
     [Some(Ask::Safety), location, notifications.then_some(Ask::Notifications)].into_iter().flatten().collect()
 }
 
-#[derive(Default)]
 pub struct Ui {
     page: usize,
     /// Settled when the welcome starts, so that granting one doesn't shift the pages.
@@ -49,6 +49,14 @@ pub struct Ui {
     /// The system's dialog is up.
     asking: bool,
     dial: Dial,
+    gauge: Gauge,
+    speed: LiveText,
+}
+
+impl Default for Ui {
+    fn default() -> Self {
+        Self { page: 0, asks: OnceCell::new(), asking: false, dial: Dial::default(), gauge: Gauge::default(), speed: LiveText::new("87") }
+    }
 }
 
 fn asks(s: &State) -> &[Ask] {
@@ -81,7 +89,16 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         // Keyed, so each page starts from its top.
         widgets::scroll().key(format!("slide-{page}")).child(content)
     };
-    let welcome = widgets::page().pb(32.0);
+    let wide = widgets::wide(cx);
+    // `picture` above what it's about and what to press, or beside them.
+    let welcome = |picture: El, skip: Option<El>, about: Vec<El>, press: Vec<El>| match wide {
+        true => {
+            let about = col().gap(12.0).children(skip).child(slide(about)).children(press);
+            widgets::sides(1.0, col().justify_center().child(picture), about)
+        }
+        false => widgets::page().pb(32.0).children(skip).child(slide([picture].into_iter().chain(about).collect())).children(press),
+    };
+    let heading = |title: String| widgets::h1(p, title).font(theme::number_to(36.0, 700.0, 48.0)).wrap();
     let Some(&ask) = page.checked_sub(SLIDES).and_then(|i| asks.get(i)) else {
         let (title, body) = match page {
             0 => (t!("welcome-speed"), t!("welcome-speed-body")),
@@ -96,11 +113,9 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         };
         let next = if page + 1 == SLIDES { t!("get-started") } else { t!("next") };
         let text = widgets::body(p, body).color(p.muted);
-        return welcome
-            .child(skip)
-            .child(slide(vec![art(s, p, page), widgets::h1(p, title), text]))
-            .child(row().justify_center().gap(SMALL_GAP).animated_changes().a11y_hidden().children((0..SLIDES).map(dot)))
-            .child(button(p, Kind::Primary, next).press_if(true, advance));
+        let dots = row().justify_center().gap(SMALL_GAP).animated_changes().a11y_hidden().children((0..SLIDES).map(dot));
+        let next = button(p, Kind::Primary, next).press_if(true, advance);
+        return welcome(art(s, p, page), Some(skip), vec![heading(title), text], vec![dots, next]);
     };
     let (badge, title, reasons) = match ask {
         Ask::Safety => (icons::WARNING, t!("safety-title"), safety().to_vec()),
@@ -112,17 +127,21 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         Ask::Notifications => (
             icons::BELL,
             t!("notifications-title"),
-            vec![(icons::PHONE, t!("notifications-recording")), (icons::BACK, t!("notifications-back"))],
+            vec![(icons::PHONE, t!("notifications-recording")), (icons::UNDO, t!("notifications-back"))],
         ),
     };
-    let badge = el().size(72.0, 72.0).radius(36.0).center().fill(p.accent).child(icon(badge, 36.0, p.on_accent));
+    let badge = el().size(72.0, 72.0).radius(16.0).center().fill(p.accent).child(icon(badge, 36.0, p.on_accent));
     let go = if ask == Ask::Safety { t!("understand") } else { t!("continue") };
     let free = !s.onboarding.asking;
-    welcome
-        .child(slide(vec![badge, widgets::h1(p, title), widgets::reasons(p, reasons)]))
-        .child(button(p, Kind::Primary, go).press_if(free, move |s: &mut State| request(s, ask)))
-        // The notice can't be skipped, only acknowledged.
-        .children((ask != Ask::Safety).then(|| button(p, Kind::Link, t!("guide-skip")).press_if(free, advance)))
+    let go = button(p, Kind::Primary, go).press_if(free, move |s: &mut State| request(s, ask));
+    // The notice can't be skipped, only acknowledged.
+    let skip = (ask != Ask::Safety).then(|| button(p, Kind::Link, t!("guide-skip")).press_if(free, advance));
+    let press = [go].into_iter().chain(skip).collect();
+    let (title, reasons) = (heading(title), widgets::reasons(p, reasons));
+    match wide {
+        true => welcome(col().gap(GAP).child(badge).child(title), None, vec![reasons], press),
+        false => welcome(badge, None, vec![title, reasons], press),
+    }
 }
 
 /// Asks Android, then moves on whatever the answer.
@@ -139,27 +158,36 @@ fn request(s: &mut State, ask: Ask) {
     }
 }
 
-/// A page's picture, from the app's own pieces: the speed and g-dial, then the bundled tracks.
+/// A page's picture, from the app's own pieces: the speedometer, a lap ahead of the best, then a bundled track.
 fn art(s: &State, p: &'static Palette, page: usize) -> El {
     // Kept, so their lines are worked out once.
     static TRACKS: LazyLock<Vec<Arc<Track>>> =
         LazyLock::new(|| PRESETS.iter().map(|p| Arc::new(p.track.clone().build().expect("bundled track"))).collect());
-    let map = |i: usize, current, height| track_view(p, &TRACKS[i], current, |shape, _| shape).w_full().h(height);
-    let number = |style, value: &str, color| text(value.to_string()).font(style).color(color);
-    let art = col().h(ART).justify_center().gap(SMALL_GAP);
+    let map = |i: usize, colors, height| track_view(p, &TRACKS[i], colors, |shape, _| shape).w_full().h(height);
+    let art = col().min_h(ART).justify_center().gap(SMALL_GAP);
     match page {
         0 => {
-            let peaks = GPeaks { braking: 0.8, accelerating: 0.4, left: 0.6, right: 0.7 };
-            s.onboarding.dial.show(GForceSnapshot { lateral_g: 0.5, longitudinal_g: -0.3, aligned: true, peaks });
-            let speed = col().grow(1.0).items_center().child(number(theme::speed(), "87", p.fg));
-            let speed = speed.child(widgets::small(p, s.units.speed_unit()));
-            art.child(row().items_center().gap(SMALL_GAP).child(speed).child(g_dial(p, &s.onboarding.dial, true)))
+            let (peaks, ui) = (GPeaks { braking: 0.8, accelerating: 0.4, left: 0.6, right: 0.7 }, &s.onboarding);
+            ui.dial.show(GForceSnapshot { lateral_g: 0.5, longitudinal_g: -0.3, aligned: true, peaks });
+            // 87 and 103 in either unit.
+            let ms = |shown: f64| (shown / s.units.per_ms()) as f32;
+            let speed = SpeedometerSnapshot { current_speed_ms: ms(87.0), top_speed_ms: ms(103.0), ..Default::default() };
+            ui.gauge.show(speed, s.units);
+            let gauge = widgets::gauge(p, Some((&ui.gauge, speed, &ui.speed)), s.units, 210.0);
+            art.child(row().flex_wrap().items_center().justify_center().gap(GAP).child(gauge).child(g_dial(
+                p,
+                &ui.dial,
+                true,
+                widgets::DIAL,
+            )))
         }
         1 => {
-            let lap = row().justify_center().gap(12.0).child(number(theme::lap(), "1:12.8", p.fg));
-            art.child(map(0, Some(1), ART - 56.0)).child(lap.child(number(theme::lap(), "−0.42", p.ahead)))
+            let number = |size, value: &str| text(value.to_string()).font(theme::number_to(size, 700.0, size + 4.0)).color(p.on_pace);
+            let band = row().justify_between().items_center().gap(SMALL_GAP).px(GAP).py(SMALL_GAP).radius(RADIUS).fill(p.ahead);
+            let band = band.child(number(40.0, "0:34.3")).child(number(56.0, "−0.51"));
+            art.child(map(0, vec![p.fastest, p.track, p.muted], ART - 56.0)).child(band)
         }
-        _ => art.child(map(1, None, ART)),
+        _ => art.child(map(1, Vec::new(), ART)),
     }
 }
 

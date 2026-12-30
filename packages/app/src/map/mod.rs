@@ -6,6 +6,7 @@
 
 mod camera;
 mod overlay;
+mod roads;
 mod search;
 #[cfg(test)]
 mod tests;
@@ -23,18 +24,18 @@ use rune::{
 };
 use traced_core::track::{Track, Waypoint};
 
-pub use self::search::street_at;
 use self::{
     camera::{Camera, MAX_ZOOM, World, bounds, lerp, waypoint, world},
     overlay::{Drive, Overlay},
     search::{Place, places},
     tiles::{Layer, Tiles},
 };
+pub use self::{roads::roads, search::street_at};
 use crate::{
     bg,
     state::State,
-    theme::{self, CLEAR, Palette, RADIUS, SMALL_GAP, TOUCH},
-    widgets,
+    theme::{self, CLEAR, ICON, Palette, RADIUS, SIDE, SMALL_GAP, TOUCH},
+    widgets::{self, icons},
 };
 
 /// Travel before a press is a drag.
@@ -64,6 +65,8 @@ pub struct Map {
     pressed: (Camera, bool),
     /// Points per second.
     fling: [f32; 2],
+    /// Where in the path the line under a finger starts, or the one just lifted from.
+    stroke: Option<usize>,
     /// The handle under a finger, and where it was.
     held: Option<(Handle, World)>,
     overlay: RefCell<Option<Rc<Overlay>>>,
@@ -80,6 +83,8 @@ pub struct Map {
     touched: bool,
     /// How far what's at the top and at the bottom reaches in.
     reach: [f32; 2],
+    /// How clear of the edges to fit what's drawn.
+    inset: [f32; 4],
     query: TextEdit,
     places: Vec<Place>,
     note: Option<Note>,
@@ -151,6 +156,8 @@ pub struct View {
     pub closed: bool,
     /// Handles between waypoints, dragged to insert one.
     pub midpoints: bool,
+    /// Points only to look at.
+    pub inert: bool,
     /// Drawn over the imagery: sectors, gates and arrows.
     pub overlay: Option<Arc<Track>>,
 }
@@ -162,6 +169,10 @@ pub enum MapEvent {
     Drag(usize, Waypoint),
     /// A waypoint inserted after the one at the index.
     Insert(usize, Waypoint),
+    /// A line is being drawn, or was left: `Map::stroke`.
+    Drawing,
+    /// It's done.
+    Drawn,
 }
 
 #[derive(Clone, Copy)]
@@ -170,11 +181,13 @@ pub struct Options {
     pub locate: bool,
     /// The place search box.
     pub search: bool,
+    /// One finger draws a line; two still move the map.
+    pub draw: bool,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Self { locate: true, search: true }
+        Self { locate: true, search: true, draw: false }
     }
 }
 
@@ -204,8 +217,37 @@ impl Map {
 
     /// Draws `path` as far as it's driven, wherever the map is.
     pub fn draw(&mut self, path: impl IntoIterator<Item = Waypoint>) {
-        self.drive.borrow_mut().path = path.into_iter().map(world).collect();
+        let mut drive = self.drive.borrow_mut();
+        (drive.path, drive.dotted, self.stroke) = (path.into_iter().map(world).collect(), false, None);
+        drop(drive);
         self.drive_rev.bump();
+    }
+
+    /// `path` dotted, to compare with.
+    pub fn dot(&mut self, path: impl IntoIterator<Item = Waypoint>) {
+        self.draw(path);
+        self.drive.borrow_mut().dotted = true;
+    }
+
+    /// The line being drawn, or just drawn.
+    pub fn stroke(&self) -> Vec<Waypoint> {
+        self.stroke.map_or_else(Vec::new, |from| self.drive.borrow().path[from..].iter().copied().map(waypoint).collect())
+    }
+
+    /// Metres to a point and a half of the screen: as near as a finger is told apart.
+    pub fn precision(&self) -> f64 {
+        let y = waypoint(self.cam.center).y().to_radians();
+        1.5 * 40_075_017.0 * y.cos() / (256.0 * self.cam.zoom.exp2())
+    }
+
+    /// Whether its buttons are above each other, else along the bottom, where there's room for icons only.
+    pub fn tall(&self) -> bool {
+        self.cam.size[1] >= TALL
+    }
+
+    /// Whether there's room for buttons at the bottom.
+    pub fn roomy(&self) -> bool {
+        self.reach[0] + self.reach[1] <= self.cam.size[1]
     }
 
     /// Glides the dot to `me`, and the map with it until panned.
@@ -225,7 +267,7 @@ impl Map {
             && self.cam.size[0] > 0.0
         {
             self.stop();
-            self.cam.fit(around);
+            self.cam.fit(around, self.inset);
             self.place();
         }
         around.is_some()
@@ -350,7 +392,7 @@ impl Map {
     }
 
     /// One finger on the map: pans and flings it, or taps.
-    fn drag(&mut self, d: &Drag, tx: &mut Tx) -> Option<Waypoint> {
+    fn drag(&mut self, d: &Drag, tx: &mut Tx) -> Option<MapEvent> {
         let travelled = d.dx.hypot(d.dy) > SLOP;
         match d.phase {
             Phase::Down => self.pressed = (self.cam, self.stop()),
@@ -362,11 +404,52 @@ impl Map {
             Phase::Up if d.cancelled() => {}
             Phase::Up if travelled => self.fling = d.velocity(),
             // Stopping a fling isn't a tap.
-            Phase::Up if !self.pressed.1 => return Some(waypoint(self.cam.world([d.x, d.y]))),
+            Phase::Up if !self.pressed.1 => return Some(MapEvent::TapMap(waypoint(self.cam.world([d.x, d.y])))),
             _ => {}
         }
         self.moved(tx);
         None
+    }
+
+    /// One finger on the map, drawing. A second one landing drops the line: they move the map.
+    fn sketch(&mut self, d: &Drag, tx: &mut Tx) -> MapEvent {
+        let (at, cam) = ([d.x, d.y], self.cam);
+        let mut drive = self.drive.borrow_mut();
+        let path = &mut drive.path;
+        let done = match d.phase {
+            Phase::Down => {
+                self.fling = [0.0; 2];
+                self.stroke = Some(path.len());
+                path.push(cam.world(at));
+                false
+            }
+            Phase::Move => {
+                let far = |&last: &World| {
+                    let [x, y] = cam.screen(last);
+                    (x - at[0]).hypot(y - at[1]) >= 2.0
+                };
+                if self.stroke.is_some() && path.last().is_none_or(far) {
+                    path.push(cam.world(at));
+                }
+                false
+            }
+            Phase::Up => {
+                let from = self.stroke.unwrap_or(path.len());
+                let done = !d.cancelled() && path.len() - from > 1;
+                if !done {
+                    path.truncate(from);
+                    self.stroke = None;
+                }
+                done
+            }
+        };
+        self.touched = true;
+        self.drive_rev.bump();
+        if done {
+            return MapEvent::Drawn;
+        }
+        tx.live_only();
+        MapEvent::Drawing
     }
 
     /// One finger on the target around `at`: drags or taps the nearest of the handles `shown`, as targets overlap. What it did,
@@ -454,6 +537,12 @@ pub fn map(p: &'static Palette, m: &Map, v: &View, o: Options, get: Get, on: fn(
             let m = get(s);
             let opened = m.cam.size == [0.0; 2];
             m.cam.size = [w, h];
+            // Of what floats over it.
+            m.inset = match () {
+                _ if o.search => [24.0, 76.0, 84.0, 84.0],
+                _ if h >= TALL => [24.0, 24.0, 84.0, 84.0],
+                _ => [48.0; 4],
+            };
             m.place();
             if opened && !m.fit(around) && o.locate {
                 find_me(s, get, Map::opened);
@@ -461,8 +550,9 @@ pub fn map(p: &'static Palette, m: &Map, v: &View, o: Options, get: Get, on: fn(
         })
         .touch_drags_at_once()
         .on_drag(move |s: &mut State, d, tx| {
-            if let Some(tapped) = get(s).drag(d, tx) {
-                on(s, MapEvent::TapMap(tapped));
+            let m = get(s);
+            if let Some(event) = if o.draw { Some(m.sketch(d, tx)) } else { m.drag(d, tx) } {
+                on(s, event);
             }
         })
         .on_wheel(move |s: &mut State, e, tx| {
@@ -491,7 +581,7 @@ pub fn map(p: &'static Palette, m: &Map, v: &View, o: Options, get: Get, on: fn(
             .color(p.map.attribution_fg)
             .px(5.0)
             .fill(p.map.attribution_bg)
-            .pin(None, None, Some(0.0), Some(0.0))
+            .pin(Some(0.0), None, None, Some(0.0))
             .inert(),
     )
 }
@@ -555,6 +645,10 @@ fn handles(p: &'static Palette, m: &Map, v: &View, get: Get, on: fn(&mut State, 
     let shown: Rc<[_]> = middles.chain(points).collect();
     let el_of = |&(handle, from): &(Handle, World)| {
         let ([x, y], (i, middle), near) = (m.base.screen(from), handle, shown.clone());
+        if v.inert {
+            let dot = el().size(13.0, 13.0).radius(6.5).fill(p.map.light).border(2.5, p.map.dark).screen_box(true);
+            return dot.key(format!("dot-{i}")).absolute(x - 6.5, y - 6.5).inert().a11y_hidden();
+        }
         let target = el()
             .key(format!("{}-{i}", if middle { "middle" } else { "point" }))
             .absolute(x - TOUCH / 2.0, y - TOUCH / 2.0)
@@ -578,7 +672,7 @@ fn handles(p: &'static Palette, m: &Map, v: &View, get: Get, on: fn(&mut State, 
             _ if is("start") => (p.map.dark, 3.0, p.map.light),
             _ if is("finish") => (p.map.light, 5.0, p.map.dark),
             _ if is("gate") => (p.accent, 3.0, p.map.light),
-            _ => (p.map.light, 3.0, p.muted),
+            _ => (p.map.light, 2.5, p.map.dark),
         };
         let size = if is("selected") { 28.0 } else { 18.0 };
         let dot = el().size(size, size).radius(size / 2.0).fill(fill).border(border, color);
@@ -607,7 +701,7 @@ fn ask<T: Send + 'static>(s: &mut State, get: Get, reply: impl Future<Output = T
 }
 
 /// `e` floating over the map.
-fn float(p: &Palette, e: El) -> El {
+pub fn float(p: &Palette, e: El) -> El {
     e.radius(RADIUS).fill(p.bg).shadow(2.0, 8.0, p.shadow)
 }
 
@@ -624,11 +718,11 @@ fn search_box(p: &Palette, m: &Map, search: bool, get: Get) -> El {
                 ask(s, get, places(query), Map::found);
             }
         })
-        .fill(p.bg)
+        .grow(1.0)
+        .min_w(0.0)
         .border(0.0, CLEAR)
-        .padding(12.0)
-        .shrink_by(0.0)
-        .shadow(2.0, 8.0, p.shadow);
+        .padding(12.0);
+    let input = float(p, row()).items_center().pl(14.0).shrink_by(0.0).child(widgets::icon(icons::SEARCH, 20.0, p.muted)).child(input);
     let note = m.note.as_ref().map(|n| {
         float(p, col())
             .key("note")
@@ -667,28 +761,33 @@ fn search_box(p: &Palette, m: &Map, search: bool, get: Get) -> El {
         .children(list)
 }
 
+/// A square one over the map; `label` says what it does.
+pub fn float_icon(p: &Palette, d: &str, label: String) -> El {
+    float(p, el()).center().size(SIDE, SIDE).role("button").label(label).press_scale(0.95).child(widgets::icon(d, ICON, p.fg))
+}
+
+/// The height that has room for all buttons above each other.
+const TALL: f32 = 300.0;
+
+/// Down the right side, or along the bottom of a map too low for that.
 fn buttons(p: &Palette, m: &Map, o: Options, around: Option<[World; 2]>, get: Get) -> El {
-    let button = |label: String| {
-        let words = text(label.clone()).font(theme::text_style(14.4, 600.0)).color(p.on_accent);
-        float(p, el()).fill(p.accent).center().min_h(TOUCH).px(14.0).role("button").label(label).press_scale(0.97).child(words)
-    };
     let layer = match m.layer {
         Layer::Satellite => t!("layer-streets"),
         Layer::Streets => t!("layer-satellite"),
     };
     let fit = around.is_some() || !m.drive.borrow().path.is_empty();
-    let buttons = row();
+    let tall = m.tall();
+    let buttons = if tall { col() } else { row() };
     // Where there's no room for both, what's at the top stays.
-    let buttons = if m.reach[0] + m.reach[1] > m.cam.size[1] { buttons.opacity(0.0).inert() } else { buttons };
+    let buttons = if m.roomy() { buttons } else { buttons.opacity(0.0).inert() };
     buttons
         .gap(SMALL_GAP)
-        .flex_wrap()
-        .pin(Some(12.0), None, Some(12.0), Some(24.0))
+        .pin(None, None, Some(12.0), Some(24.0))
         // A search box at the top evens them out.
         .on_layout_tx(move |s: &mut State, [_, _, _, h], _| {
             let m = get(s);
             m.reach[1] = h + 24.0;
-            let covered = if o.search { 0.0 } else { m.reach[1] };
+            let covered = if o.search || tall { 0.0 } else { m.reach[1] };
             if std::mem::replace(&mut m.cam.covered, covered) != covered {
                 if !m.panned && m.drive.borrow().dot.is_none() {
                     m.fit(None);
@@ -696,12 +795,12 @@ fn buttons(p: &Palette, m: &Map, o: Options, around: Option<[World; 2]>, get: Ge
                 m.place();
             }
         })
-        .child(button(layer).on_press(move |s: &mut State| {
+        .child(float_icon(p, icons::LAYERS, layer).on_press(move |s: &mut State| {
             let m = get(s);
             m.layer = m.layer.other();
             m.lay_out();
             m.place();
         }))
-        .child(button(t!("my-location")).on_press(move |s: &mut State| find_me(s, get, Map::located)))
-        .children(fit.then(|| button(t!("fit-track")).on_press(move |s: &mut State| _ = get(s).fit(around))))
+        .child(float_icon(p, icons::LOCATE, t!("my-location")).on_press(move |s: &mut State| find_me(s, get, Map::located)))
+        .children(fit.then(|| float_icon(p, icons::FIT, t!("fit-track")).on_press(move |s: &mut State| _ = get(s).fit(around))))
 }

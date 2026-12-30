@@ -11,16 +11,16 @@ use crate::{
     widgets::small,
 };
 
-/// Across, in points.
-const SIZE: f32 = 112.0;
+/// Across, in points, as it's drawn before it's scaled.
+pub const SIZE: f32 = 112.0;
 const MIDDLE: [f32; 2] = [SIZE / 2.0; 2];
 const RIM: f32 = 54.0;
 const BALL: f32 = 4.5;
 /// Where each of `Dial::sides` is: up, down, left and right.
 const SIDES: [[f32; 2]; 4] = [[0.0, -1.0], [0.0, 1.0], [-1.0, 0.0], [1.0, 0.0]];
 
-/// `SIZE` wide; its ball is grey, with "calibrating" below, until `aligned`.
-pub fn g_dial(p: &'static Palette, dial: &Dial, aligned: bool) -> El {
+/// `size` wide; its ball is grey, with "calibrating" below, until `aligned`.
+pub fn g_dial(p: &'static Palette, dial: &Dial, aligned: bool, size: f32) -> El {
     let out = |[x, y]: [f32; 2], r: f32| [MIDDLE[0] + x * r, MIDDLE[1] + y * r];
     let line = p.muted.alpha(0.6);
     let rings = [RIM, Dial::BOWL, Dial::BOWL / 2.0].iter().fold(Shape::new(), |shape, &r| {
@@ -56,5 +56,6 @@ pub fn g_dial(p: &'static Palette, dial: &Dial, aligned: bool) -> El {
         .child(arcs.size(SIZE, SIZE).absolute(0.0, 0.0))
         .children(SIDES.into_iter().zip(&dial.sides).map(number))
         .child(ball);
-    col().items_center().w(SIZE).child(face).children((!aligned).then(|| small(p, t!("g-calibrating"))))
+    let face = el().size(size, size).child(face.origin(0.0, 0.0).scale(size / SIZE));
+    col().items_center().w(size).child(face).children((!aligned).then(|| small(p, t!("g-calibrating"))))
 }

@@ -268,3 +268,65 @@ notifications-recording = Enquanto grava, uma notificação silenciosa mostra qu
 notifications-back = Toque nela para voltar à sua sessão.
 tutorial = Tutorial
 tutorial-replay = Mostrar o tutorial de novo
+
+## Timing board and editor
+back = Voltar
+gps-short = GPS ±{ $accuracy }
+ahead-of-best = À frente da melhor
+behind-best = Atrás da melhor
+no-best-yet = Ainda sem melhor volta
+last-lap-title = Última volta
+speedometer-about = Velocidade máxima, média, distância e forças G. Sem pista.
+laps = Voltas
+lap-count = { $count ->
+    [one] 1 volta
+   *[other] { $count } voltas
+}
+run = Percurso
+best-lap-n = Melhor volta · volta { $n }
+new-personal-best = Novo recorde pessoal
+personal-best-short = Recorde pessoal
+overall-best = Melhor de sempre
+slower = Mais lento
+on-time = face a { $time }
+top-speed = máx. { $speed }
+short-braking = Travagem
+short-accelerating = Aceler.
+short-left = Esquerda
+short-right = Direita
+short-lateral = Lateral
+braking-zones-title = Zonas de travagem
+pb-braking-point = Ponto de travagem do RP
+create-track-about = Toque ou desenhe-a no mapa
+record-track-about = Conduza ou caminhe uma vez
+import-a-file = Importar um ficheiro
+import-about = CSV, GPX ou KML
+driven-so-far = percorridos até agora
+drawn-so-far = desenhados até agora
+waypoint-count = { $count ->
+    [one] 1 ponto
+   *[other] { $count } pontos
+}
+free-draw = Desenho livre
+free-draw-hint = Desenhe com um dedo, mova o mapa com dois. Levante quando quiser e continue a partir do fim.
+hint-tap = Toque para adicionar um ponto, arraste para mover.
+align = Alinhar
+align-title = Alinhar à estrada
+align-finding = A procurar a estrada no OpenStreetMap…
+align-none = Não há nenhuma estrada no mapa ao longo desta pista.
+align-failed = Não foi possível obter a estrada: { $error }
+align-too-long = Esta pista é longa demais para alinhar.
+align-moved = Movida para o meio da estrada: { $typical } em geral, { $most } no máximo.
+align-count = Pontos: { $before } antes, { $after } agora.
+align-rest = As partes sem estrada por perto ficam como as desenhou.
+before = Antes
+after = Depois
+keep = Manter
+backup-about = Tudo fica apenas neste telemóvel
+restore-about = Substitui todas as pistas e gravações aqui
+tutorial-about = Velocímetro, cronómetro e editor
+safety-about = Segurança e a sua responsabilidade
+save-gpx-short = Guardar GPX
+update-available-short = A versão { $version } está disponível
+align-credit = Estradas © contribuidores do OpenStreetMap
+level-with-best = Igual à melhor

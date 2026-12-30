@@ -7,6 +7,7 @@ pub mod guide;
 pub mod history;
 pub mod import;
 pub mod lap_chart;
+pub mod laps;
 pub mod live;
 pub mod onboarding;
 pub mod report;

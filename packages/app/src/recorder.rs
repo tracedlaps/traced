@@ -3,6 +3,7 @@
 
 use std::{
     cell::{Cell, RefCell},
+    f32::consts::{PI, TAU},
     rc::Rc,
     sync::{Arc, Mutex},
     time::Duration,
@@ -37,7 +38,8 @@ use crate::{
     state::{Route, State},
     storage::Storage,
     tracks::{PRESETS, mock_speed_kmh},
-    units::{Units, delta, lap_time},
+    units::{Units, delta, lap_time, long, sector_time, side},
+    widgets::Gauge,
 };
 
 type Fixes = BoxStream<'static, Result<GPSFix, GpsError>>;
@@ -118,16 +120,21 @@ struct Feed {
 
 pub struct Handles {
     pub status: LiveText,
+    /// `status` in short while there's a fix, and whether there is: 1 or 0.
+    pub gps: LiveText,
+    pub fixed: Live<f32>,
     /// Without its unit.
     pub speed: LiveText,
     pub top: LiveText,
     pub average: LiveText,
     pub distance: LiveText,
+    pub time: LiveText,
     pub lap: LiveText,
     pub sector: LiveText,
     pub delta: LiveText,
     pub dot: Dot,
     pub dial: Dial,
+    pub gauge: Gauge,
 }
 
 impl Default for Handles {
@@ -135,15 +142,19 @@ impl Default for Handles {
         let text = || LiveText::new("");
         Self {
             status: text(),
+            gps: text(),
+            fixed: Live::new(0.0),
             speed: text(),
             top: text(),
             average: text(),
             distance: text(),
+            time: text(),
             lap: text(),
             sector: text(),
             delta: text(),
             dot: Dot::default(),
             dial: Dial::default(),
+            gauge: Gauge::default(),
         }
     }
 }
@@ -187,11 +198,14 @@ pub struct Dot {
     at: Cell<Option<SvgPoint>>,
     fit: Cell<(f32, [f32; 2])>,
     shown: Live<[f32; 2]>,
+    /// Clockwise from up, in radians, past a turn rather than back round; and where it was last worked out.
+    pub heading: Live<f32>,
+    turned: Cell<SvgPoint>,
 }
 
 impl Default for Dot {
     fn default() -> Self {
-        Self { at: Cell::default(), fit: Cell::default(), shown: Live::new([0.0; 2]) }
+        Self { at: Cell::default(), fit: Cell::default(), shown: Live::new([0.0; 2]), heading: Live::new(0.0), turned: Cell::default() }
     }
 }
 
@@ -204,10 +218,22 @@ impl Dot {
         &self.shown
     }
 
-    fn go(&self, at: SvgPoint) {
+    /// To `at`, turned the way it went, or to `heading` (degrees) before it's gone anywhere.
+    fn go(&self, at: SvgPoint, heading: Option<f32>) {
         let to = self.point(at);
-        let first = self.at.replace(Some(at)).is_none();
-        _ = if first { self.shown.snap(to) } else { self.shown.set(to) };
+        if self.at.replace(Some(at)).is_none() {
+            self.shown.snap(to);
+            self.heading.snap(heading.unwrap_or(0.0).to_radians());
+            return self.turned.set(at);
+        }
+        self.shown.set(to);
+        let (dx, dy) = (at.0 - self.turned.get().0, at.1 - self.turned.get().1);
+        // Less is the GPS wandering.
+        if dx.hypot(dy) >= 2.0 {
+            let (was, to) = (self.heading.get(), dx.atan2(-dy) as f32);
+            self.heading.set(was + (to - was + PI).rem_euclid(TAU) - PI);
+            self.turned.set(at);
+        }
     }
 
     fn point(&self, (x, y): SvgPoint) -> [f32; 2] {
@@ -367,25 +393,32 @@ impl Recorder {
         let live = &self.live;
         let mock = self.run.as_ref().and_then(|r| r.feed.as_ref()?.status.clone());
         let status = mock.or_else(|| Some(self.device.gps.as_ref()?.status()));
-        live.status.set(gps_status(status.map_or_else(Default::default, |s| *s.borrow()), units));
+        let status = status.map_or_else(Default::default, |s| *s.borrow());
+        let fix =
+            if let GpsStatus::Fixed { accuracy_m, .. } = status { Some(t!("gps-short", accuracy: units.length(accuracy_m))) } else { None };
+        live.fixed.set(if fix.is_some() { 1.0 } else { 0.0 });
+        live.status.set(gps_status(status, units));
+        live.gps.set(fix.unwrap_or_else(|| gps_status(status, units)));
         let Some(run) = &self.run else { return };
         live.speed.set(units.speed_value(run.speed.current_speed_ms));
         live.top.set(units.speed(run.speed.top_speed_ms));
         live.average.set(units.speed(run.speed.average_speed_ms));
         live.distance.set(units.distance(run.speed.distance_m));
+        live.time.set(lap_time(run.speed.elapsed.as_secs_f64()));
+        live.gauge.show(run.speed, units);
         if let Some(g) = run.g {
             live.dial.show(g);
         }
-        if let Some(session) = run.session {
+        if let Some(session) = &run.session {
             if let LiveStatus::InProgress { lap_anchor, sector_anchor, .. } = session.status {
-                let since = |anchor| lap_time(run.clock.now().saturating_duration_since(anchor).as_secs_f64());
-                live.lap.set(since(lap_anchor));
-                live.sector.set(since(sector_anchor));
+                let since = |anchor| run.clock.now().saturating_duration_since(anchor).as_secs_f64();
+                live.lap.set(lap_time(since(lap_anchor)));
+                live.sector.set(sector_time(since(sector_anchor)));
             }
             live.delta.set(session.delta.map(delta).unwrap_or_default());
         }
         if let (Some(track), Some(fix)) = (&run.track, run.fix) {
-            live.dot.go(svg_point(track, waypoint(fix)));
+            live.dot.go(svg_point(track, waypoint(fix)), fix.heading_deg);
         }
     }
 
@@ -542,7 +575,7 @@ impl Run {
         let Some(feed) = &self.feed else { return };
         self.fix = *feed.fix.borrow();
         self.speed = *feed.speed.borrow();
-        self.session = feed.session.as_ref().map(|s| *s.borrow());
+        self.session = feed.session.as_ref().map(|s| s.borrow().clone());
         self.g = feed.g.as_ref().map(|g| *g.borrow());
         self.trace = feed.trace.as_ref().map(|t| t.borrow().clone()).unwrap_or_default();
         self.ended = feed.fix.has_changed().is_err();
@@ -560,14 +593,17 @@ impl Run {
 
     /// What a view is built from, unlike the numbers it binds to `Handles`: a capture can be used from its second point.
     fn shape(&self) -> impl PartialEq + use<> {
-        let session = self.session.map(|s| LiveSessionSnapshot { delta: s.delta.map(sign), ..s });
-        (self.ended, self.fix.is_some(), session, self.g.map(|g| g.aligned), self.trace.len() > 1)
+        let session = self.session.clone().map(|s| LiveSessionSnapshot { delta: s.delta.map(sign), ..s });
+        // The speedometer's scale and the size of its digits.
+        let speed = [Units::Metric, Units::Imperial]
+            .map(|u| (u.gauge(self.speed.top_speed_ms), u.speed_value(self.speed.current_speed_ms).len(), self.speed.top_speed_ms > 0.0));
+        (self.ended, self.fix.is_some(), session, self.g.map(|g| g.aligned), self.trace.len() > 1, speed)
     }
 }
 
-/// Which side of the best: what a delta's colour comes from.
+/// Which side of the best, and how long: what a delta's colour and size come from.
 fn sign(d: TimeDelta) -> TimeDelta {
-    TimeDelta::seconds(if d < TimeDelta::zero() { -1 } else { 1 })
+    TimeDelta::seconds(side(d) as i64 * if long(d) { 10 } else { 1 })
 }
 
 pub fn waypoint(fix: GPSFix) -> Waypoint {
@@ -985,7 +1021,7 @@ mod tests {
             let run = rt.state.recorder.run.as_ref().unwrap();
             shapes += u64::from(run.shape() != shape);
             seen.extend(run.fix.map(|f| f.timestamp));
-            laps = laps.max(run.session.unwrap().laps);
+            laps = laps.max(run.session.as_ref().unwrap().laps);
             if run.ended {
                 break;
             }

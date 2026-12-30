@@ -3,15 +3,15 @@
 
 use std::cell::Cell;
 
-use rune::{Cx, El, col};
+use rune::{Cx, El, col, el};
 
 use crate::{
     bg, platform,
     scenes::Scene,
     state::{Route, State},
-    theme::{SMALL_GAP, theme},
+    theme::{ICON, SMALL_GAP, theme},
     update::{self, Release, VERSION},
-    widgets::{Kind, Press, bullets, button, error, h2, h3, note, section},
+    widgets::{self, Kind, Press, bullets, button, error, h3, icon, icons},
 };
 
 thread_local! {
@@ -27,35 +27,39 @@ pub struct Ui {
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let p = theme(s, cx);
-    let newer = match &s.releases {
-        None => vec![note(p, t!("update-checking"))],
-        Some(Ok(releases)) => match releases.first() {
-            None => vec![note(p, t!("update-none"))],
-            Some(latest) => {
-                let (release, installing) = (latest.clone(), INSTALLING.get());
-                let label = match installing {
-                    true => t!("update-downloading"),
-                    false => t!("update-install", version: latest.version.clone()),
-                };
-                let button = button(p, Kind::Primary, label).press_if(!installing, move |s: &mut State| install(s, release.clone()));
-                let new = releases
-                    .iter()
-                    .filter(|r| !r.changes.is_empty())
-                    .flat_map(|r| [h3(p, t!("update-whats-new", version: r.version.clone())).mt(8.0), bullets(p, r.changes.clone())]);
-                [button].into_iter().chain(new).collect()
-            }
-        },
-        Some(Err(e)) => vec![
-            error(p, t!("update-check-failed", error: update::describe(e.clone()))),
-            button(p, Kind::Secondary, t!("try-again")).press_if(true, |s: &mut State| s.check_updates()),
-        ],
+    let version = t!("update-version", version: VERSION);
+    if cfg!(feature = "play") {
+        return widgets::item(p, icon(icons::CHECK, ICON, p.muted), &version, Vec::new(), el()).role("text");
+    }
+    let newer = s.releases.as_ref().and_then(|r| r.as_ref().ok()?.first());
+    let status = match &s.releases {
+        None => t!("update-checking"),
+        Some(Ok(_)) => newer.map_or_else(|| t!("update-none"), |r| t!("update-available-short", version: r.version.clone())),
+        Some(Err(e)) => t!("update-check-failed", error: update::describe(e.clone())),
     };
-    section(p)
-        .child(h2(p, t!("updates")))
-        .child(note(p, t!("update-version", version: VERSION)))
+    let row = widgets::link(p, icons::CHECK, version, status).press_if(s.releases.is_some(), |s: &mut State| s.check_updates());
+    let more = match (&s.releases, newer) {
+        (Some(Ok(releases)), Some(latest)) => {
+            let (release, installing) = (latest.clone(), INSTALLING.get());
+            let label = match installing {
+                true => t!("update-downloading"),
+                false => t!("update-install", version: latest.version.clone()),
+            };
+            let button = button(p, Kind::Primary, label).press_if(!installing, move |s: &mut State| install(s, release.clone()));
+            let new = releases
+                .iter()
+                .filter(|r| !r.changes.is_empty())
+                .flat_map(|r| [h3(p, t!("update-whats-new", version: r.version.clone())).mt(8.0), bullets(p, r.changes.clone())]);
+            [button].into_iter().chain(new).collect()
+        }
+        (Some(Err(_)), _) => vec![button(p, Kind::Secondary, t!("try-again")).press_if(true, |s: &mut State| s.check_updates())],
+        _ => Vec::new(),
+    };
+    col()
+        .child(row)
         // A column of its own, so that what comes after keeps its place.
-        .children((!cfg!(feature = "play")).then(|| col().gap(SMALL_GAP).children(newer)))
-        .children(s.updates.error.clone().map(|e| error(p, t!("update-failed", error: update::describe(e)))))
+        .child(col().gap(SMALL_GAP).children(more))
+        .children(s.updates.error.clone().map(|e| error(p, t!("update-failed", error: update::describe(e))).pt(SMALL_GAP)))
 }
 
 fn install(s: &mut State, release: Release) {

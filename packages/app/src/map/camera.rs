@@ -83,11 +83,15 @@ impl Camera {
         self.pan([at[0] - now[0], at[1] - now[1]]);
     }
 
-    pub fn fit(&mut self, [a, b]: [World; 2]) {
+    /// Shows all of `a` to `b`, clear of the edges by `inset`: left, top, right and bottom.
+    pub fn fit(&mut self, [a, b]: [World; 2], inset: [f32; 4]) {
         self.center = lerp(a, b, 0.5);
-        let free = self.free().map(|s| f64::from((s - 96.0).max(s / 2.0)));
+        let [l, t, r, u] = inset;
+        let free = self.free();
+        let free = [f64::from((free[0] - l - r).max(free[0] / 2.0)), f64::from((free[1] - t - u).max(free[1] / 2.0))];
         let zoom = |i: usize| (free[i] / (b[i] - a[i]).max(1e-9) / TILE).log2();
         self.zoom = zoom(0).min(zoom(1)).clamp(2.0, 18.0);
+        self.pan([(l - r) / 2.0, (t - u) / 2.0]);
     }
 
     /// The offset and scale that take what's laid out for this camera to where `to` shows it.
@@ -153,13 +157,13 @@ mod tests {
     fn fit_shows_the_bounds_inside_their_padding() {
         let mut cam = Camera { size: [412.0, 430.0], ..Camera::default() };
         let b = bounds([[0.51, 0.34], [0.511, 0.3402]]).unwrap();
-        cam.fit(b);
+        cam.fit(b, [48.0; 4]);
         let (p, q) = (cam.screen(b[0]), cam.screen(b[1]));
         assert!((p[0] - 48.0).abs() < 0.1 && (q[0] - 364.0).abs() < 0.1, "{p:?} {q:?}");
-        cam.fit([b[0]; 2]);
+        cam.fit([b[0]; 2], [48.0; 4]);
         assert_eq!(cam.zoom, 18.0);
         (cam.size, cam.covered) = ([320.0, 227.0], 112.0);
-        cam.fit(b);
+        cam.fit(b, [48.0; 4]);
         let [y, z] = b.map(|w| cam.screen(w)[1]);
         assert!(y > 20.0 && z < 95.0, "above the buttons: {y} to {z}");
     }
