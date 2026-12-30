@@ -1,9 +1,6 @@
 use dioxus::prelude::*;
 
 mod demo;
-mod editor;
-
-use editor::Editor;
 
 const ICON: Asset = asset!("/assets/icon.svg");
 const FONTS: &str = "https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,400..900&family=IBM+Plex+Mono:wght@400;500&display=swap";
@@ -40,9 +37,6 @@ enum Route {
         Privacy {},
         #[route("/terms")]
         Terms {},
-    #[end_layout]
-    #[route("/editor")]
-    Editor {},
 }
 
 fn main() {
@@ -75,7 +69,6 @@ fn Layout() -> Element {
                 nav {
                     a { href: "/#features", "Features" }
                     a { href: "/#install", "Join the beta" }
-                    Link { to: Route::Editor {}, "Track editor" }
                     Link { to: Route::Changelog {}, "Changelog" }
                     a { href: SOURCE, "GitHub" }
                 }
@@ -301,7 +294,7 @@ fn Join() -> Element {
 }
 
 #[component]
-pub(crate) fn Logo() -> Element {
+fn Logo() -> Element {
     rsx! {
         img { src: ICON, alt: "" }
     }

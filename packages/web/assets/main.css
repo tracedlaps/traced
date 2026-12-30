@@ -132,29 +132,3 @@ footer { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12
   .release { grid-template-columns: 1fr; }
 }
 @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } .apk { transition: none; } }
-
-/* /editor: the app's map editor (ui's map.css), full screen, its sheet beside the map on wide screens. */
-:root { --sector-0: var(--s0); --sector-1: var(--s1); --sector-2: var(--s2); --sector-3: #64748b; }
-.editor-page { position: fixed; inset: 0; display: flex; flex-direction: column; background: var(--bg); }
-.editor-page header { padding: 12px 20px; border-bottom: 1px solid var(--line); }
-.editor-page .map-editor { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-.editor-page .sheet { font: 15px/1.4 system-ui, sans-serif; }
-.editor-page button, .editor-page .button { display: block; width: 100%; padding: 8px; border: 0; border-radius: 10px; background: var(--accent); color: #fff; font: 600 0.95rem system-ui; text-align: center; cursor: pointer; }
-.editor-page label.button { display: flex; align-items: center; justify-content: center; }
-.editor-page .button.secondary { background: none; color: var(--accent); border: 2px solid var(--accent); }
-.editor-page button.stop { background: var(--stop); }
-.editor-page button:disabled { opacity: 0.4; cursor: default; }
-.editor-page .map-buttons button { background: var(--bg); color: var(--fg); }
-.editor-page .row { display: flex; gap: 8px; }
-.editor-page .row > * { flex: 1; }
-.editor-page .field { display: flex; color: var(--muted); }
-.editor-page .field input { border: 2px solid var(--line); border-radius: 10px; background: none; color: var(--fg); font: inherit; }
-.editor-page .check { display: flex; gap: 8px; align-items: center; }
-.editor-page .tags { display: flex; flex-wrap: wrap; gap: 4px; }
-.editor-page .note { color: var(--muted); margin: 0; }
-.editor-page .error { color: var(--stop); margin: 0; }
-.editor-page small { color: var(--muted); }
-@media (min-width: 860px) {
-  .editor-page .map-editor { flex-direction: row; }
-  .editor-page .sheet { width: 400px; max-height: none; border-top: 0; border-left: 1px solid var(--line); }
-}

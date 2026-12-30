@@ -7941,11 +7941,7 @@ version = "0.1.0"
 dependencies = [
  "changelog",
  "dioxus",
- "dioxus-i18n",
  "gloo-timers",
- "traced_core",
- "ui",
- "unic-langid",
 ]
 
 [[package]]
