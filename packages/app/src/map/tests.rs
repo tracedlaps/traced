@@ -492,6 +492,29 @@ fn the_dot_glides_and_the_map_follows_until_panned() {
 }
 
 #[test]
+fn on_the_way_to_a_line_both_are_in_view_until_touched() {
+    let mut rt = blank();
+    let p: Vec<_> = lap(6).collect();
+    let mut zoom = 0.0;
+    for me in [p[5], p[3], p[1]] {
+        map(&mut rt).approach(Some(me), p[0]);
+        frames(&mut rt, 200);
+        let cam = map(&mut rt).cam;
+        for at in [me, p[0]].map(|w| cam.screen(world(w))) {
+            assert!((0..2).all(|i| at[i] > 0.0 && at[i] < cam.size[i]), "{at:?} in {:?}", cam.size);
+        }
+        assert!(cam.zoom >= zoom && cam.zoom <= CLOSE, "{zoom} to {}", cam.zoom);
+        zoom = cam.zoom;
+    }
+    finger(&mut rt, [300.0, 300.0], [250.0, 300.0], 4, true);
+    frames(&mut rt, 200);
+    let cam = map(&mut rt).cam;
+    map(&mut rt).approach(Some(p[5]), p[0]);
+    frames(&mut rt, 200);
+    assert_eq!(map(&mut rt).cam, cam);
+}
+
+#[test]
 fn a_replay_glides_along_the_path() {
     let mut rt = blank();
     map(&mut rt).trace(lap(20));

@@ -394,7 +394,7 @@ fn tooled(s: &State, p: &'static Palette, wide: bool, tool: &Tool) -> El {
     };
     let count = points.len();
     let view = View { classes: vec!["waypoint".into(); count], points, closed, midpoints: false, inert: true, overlay };
-    let options = Options { search: false, locate: free, draw: free };
+    let options = Options { search: false, locate: free, draw: free, column: false };
     let map = map::map(p, &ui.map, &view, options, |s| &mut s.editor.map, sketch);
     let cancel = button(p, Kind::Secondary, t!("cancel")).on_press(|s: &mut State| s.editor.close());
     let (undo, sheet) = match tool {

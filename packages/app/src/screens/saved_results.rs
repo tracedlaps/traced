@@ -51,7 +51,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let wide = widgets::wide(cx);
     let path = s.report.data.as_ref().filter(|d| !d.path.is_empty()).map(|_| {
         // The old app's controls: the layer, "My location" and "Fit track".
-        let options = Options { search: false, ..Options::default() };
+        let options = Options { search: false, column: wide, ..Options::default() };
         let shown = map::map(p, &ui.map, &map::View::default(), options, |s| &mut s.saved_results.map, |_, _| {});
         // The map keeps its drags, so a short screen needs some of the page left under it to scroll by.
         let height = (cx.window_height() * 0.45).min(cx.window_height() - 400.0);

@@ -10,7 +10,7 @@ use traced_core::{
     imu::{GForceSnapshot, GPeaks},
     speedometer::SpeedometerSnapshot,
     timing::Pace,
-    track::{LiveSessionSnapshot, LiveStatus, SectorTime},
+    track::{LiveSessionSnapshot, LiveStatus, SectorTime, Track},
 };
 use uuid::Uuid;
 
@@ -27,9 +27,12 @@ use crate::{
 
 #[derive(Default)]
 pub struct Ui {
-    /// A replay's without a track, and how much of its path the map was told is behind.
+    /// The way to the start line, or a replay's path without a track.
     map: Map,
+    /// How much of the path the map was told is behind.
     passed: Option<usize>,
+    /// Where on the way the map was told the run is.
+    me: Option<GPSFix>,
 }
 
 impl Ui {
@@ -50,6 +53,20 @@ pub fn poll(s: &mut State) {
     {
         s.live.map.replay(n);
     }
+    if let Some(run) = &s.recorder.run
+        && let Some(track) = approached(run)
+        && s.live.me != run.fix
+    {
+        s.live.me = run.fix;
+        let start = track.gates_ordered().next().expect("a track has a start").center;
+        s.live.map.approach(run.fix.map(waypoint), track.projection.unproject(start));
+    }
+}
+
+/// The track whose start line a recording is still on its way to.
+fn approached(run: &Run) -> Option<&Arc<Track>> {
+    let armed = run.session.as_ref().is_some_and(|s| s.status == LiveStatus::Armed);
+    run.track.as_ref().filter(|_| armed && matches!(run.kind, Kind::Recording))
 }
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
@@ -90,6 +107,10 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         };
     }
     let content = match &run.session {
+        Some(session) if let Some(track) = approached(run) => {
+            let map = el().w_full().grow(1.0).min_h(200.0).child(on_map(p, s, Some(track), false));
+            vec![band(p, live, session, 0.0, Band::Under), inset(col().grow(1.0).gap(10.0)).child(map).child(speed(p, s, run, height))]
+        }
         Some(session) => {
             let sectors = sectors(p, live, session, !replaying);
             let content = inset(col().grow(1.0).justify_between().gap(10.0));
@@ -108,7 +129,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         None => {
             let gauge_w = (wide - 2.0 * PAD_X).min(if replaying { 0.39 } else { 0.44 } * height);
             let gauge = widgets::gauge(p, Some((&live.gauge, run.speed, &live.speed)), s.units, gauge_w);
-            let path = replaying.then(|| el().w_full().grow(1.0).min_h(150.0).child(path(p, s)));
+            let path = replaying.then(|| el().w_full().grow(1.0).min_h(150.0).child(on_map(p, s, None, false)));
             let gauge = if replaying { gauge.self_center() } else { el().grow(1.0).center().child(gauge) };
             vec![inset(col().grow(1.0).gap(GAP).child(gauge).children(path).child(untimed(p, live, run)))]
         }
@@ -140,7 +161,14 @@ fn dashboard(
     let speed = speed.child(col().items_center().child(digits(p, s, run, 0.72 * first)).child(widgets::small(p, s.units.speed_unit())));
     let speed = speed.children(dial(p, live, run, (0.3 * height).min(first)));
     let middle = wide - first - last - 2.0 * (PAD_X + GAP);
-    let band = band(p, live, session, (0.41 * middle).min(0.48 * height), Band::Block).radius(16.0).grow(1.0).min_w(0.0);
+    let band = match approached(run) {
+        Some(track) => {
+            let map = el().grow(1.0).flex_basis(0.0).min_h(0.0).child(on_map(p, s, Some(track), true));
+            col().gap(SMALL_GAP).child(band(p, live, session, 0.0, Band::Under).radius(RADIUS)).child(map)
+        }
+        None => band(p, live, session, (0.41 * middle).min(0.48 * height), Band::Block).radius(16.0),
+    };
+    let band = band.grow(1.0).min_w(0.0);
     let lap = col().w(last).shrink_by(0.0).items_end().justify_between().gap(SMALL_GAP);
     let lap = lap
         .child(clock(p, live, session, 0.33 * last, Align::End).items_end())
@@ -159,7 +187,7 @@ fn halves(p: &'static Palette, s: &State, run: &Run, [wide, height]: [f32; 2], h
     let map = run_map(p, &s.recorder, room, height - 62.0);
     let picture = match map {
         Some(map) => el().center().child(map),
-        None if replaying => el().child(path(p, s)),
+        None if replaying => el().child(on_map(p, s, None, true)),
         None => el().center().child(widgets::gauge(p, Some((&live.gauge, run.speed, &live.speed)), s.units, room.min(1.05 * height))),
     };
     let content = match &run.session {
@@ -368,10 +396,11 @@ fn untimed(p: &'static Palette, live: &Handles, run: &Run) -> El {
     row().gap(18.0).items_center().child(figures).children(dial(p, live, run, widgets::DIAL))
 }
 
-/// A replay's path without a track, on the map.
-fn path(p: &'static Palette, s: &State) -> El {
-    let bare = map::Options { locate: false, search: false, draw: false };
-    let map = map::map(p, &s.live.map, &map::View::default(), bare, |s| &mut s.live.map, |_, _| {});
+/// The way to `track`'s start line, or a replay's path without one, on the map.
+fn on_map(p: &'static Palette, s: &State, track: Option<&Arc<Track>>, wide: bool) -> El {
+    let bare = map::Options { locate: false, search: false, draw: false, column: wide };
+    let view = map::View { overlay: track.cloned(), ..Default::default() };
+    let map = map::map(p, &s.live.map, &view, bare, |s| &mut s.live.map, |_, _| {});
     col().w_full().h_full().clip_rounded(RADIUS).child(map)
 }
 
@@ -567,6 +596,7 @@ mod tests {
         for size in [(360.0, 728.0), (412.0, 850.0)] {
             for (name, last) in [
                 ("live", "km/h"),
+                ("live-armed", "km/h"),
                 ("live-behind", "km/h"),
                 ("live-wide", "km/h"),
                 ("live-first", "km/h"),
@@ -609,8 +639,30 @@ mod tests {
                     assert!(e.rect[1] + e.rect[3] <= stop[1], "{name} {size:?}: {:?} {:?} over {stop:?}", e.text, e.rect);
                 }
                 let map = all.iter().any(|e| e.role == "application" || e.role == "img" && e.rect[2] > 250.0);
-                assert_eq!(map, replay, "{name}");
+                let cut = all.iter().any(|e| e.role == "application" && e.rect[1] + e.rect[3] > stop[1]);
+                assert!(replay || !cut, "{name} {size:?}: the map's cut");
+                let buttons: Vec<_> = ["Streets", "My location", "Fit track"]
+                    .iter()
+                    .filter_map(|l| all.iter().find(|e| e.role == "button" && e.label.as_deref() == Some(l)).map(|e| e.rect))
+                    .collect();
+                assert!(buttons.windows(2).all(|b| b[0][0] == b[1][0] && b[0][1] + b[0][3] < b[1][1]), "{name} {size:?}: {buttons:?}");
+                assert_eq!(map, replay || *name == "live-armed", "{name}");
             }
+        }
+    }
+
+    #[test]
+    fn the_way_to_the_line_is_on_the_map_until_its_crossed() {
+        for size in [(360.0, 728.0), (752.0, 320.0)] {
+            let mut rt = shown("live-armed", size, 1.0);
+            let map = |rt: &Runtime<State>| rt.elements().into_iter().any(|e| e.role == "application");
+            assert!(map(&rt) && test::says(&rt, "Waiting") && rt.state.live.me == rt.state.recorder.run.as_ref().unwrap().fix);
+            let run = rt.state.recorder.run.as_mut().unwrap();
+            let now = run.clock.now();
+            run.session.as_mut().unwrap().status = LiveStatus::InProgress { lap_anchor: now, sector_anchor: now, sector: 0 };
+            rt.invalidate();
+            rt.frame(1.0);
+            assert!(!map(&rt) && !test::says(&rt, "Waiting"));
         }
     }
 

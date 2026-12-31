@@ -75,6 +75,8 @@ pub struct Map {
     /// The dot's next position, until the next frame.
     next: Option<Next>,
     glide: Option<Glide>,
+    /// Kept in view with the dot until the user does something.
+    toward: Option<World>,
     /// When the dot last got a position.
     fixed: f64,
     /// Whether the user panned away from the dot.
@@ -183,11 +185,13 @@ pub struct Options {
     pub search: bool,
     /// One finger draws a line; two still move the map.
     pub draw: bool,
+    /// Its buttons above each other wherever they fit, as on a phone on its side.
+    pub column: bool,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Self { locate: true, search: true, draw: false }
+        Self { locate: true, search: true, draw: false, column: false }
     }
 }
 
@@ -245,6 +249,10 @@ impl Map {
         self.cam.size[1] >= TALL
     }
 
+    fn column(&self, o: Options) -> bool {
+        self.tall() || o.column && self.cam.size[1] >= COLUMN
+    }
+
     /// Whether there's room for buttons at the bottom.
     pub fn roomy(&self) -> bool {
         self.reach[0] + self.reach[1] <= self.cam.size[1]
@@ -253,6 +261,12 @@ impl Map {
     /// Glides the dot to `me`, and the map with it until panned.
     pub fn follow(&mut self, me: Option<Waypoint>) {
         self.next = Some(me.map_or(Next::Nowhere, |p| Next::At(world(p))));
+    }
+
+    /// Follows `me` with `line` in view too, closing in on them as they near.
+    pub fn approach(&mut self, me: Option<Waypoint>, line: Waypoint) {
+        self.toward = Some(world(line));
+        self.follow(me);
     }
 
     /// Glides the dot along the path until `passed` of its points are behind, the rest drawn faint.
@@ -381,7 +395,13 @@ impl Map {
         let dot = drive.behind.and_then(|i| drive.at(i)).unwrap_or(lerp(g.from, g.to, t));
         drive.dot = Some(dot);
         if !self.panned {
-            self.cam.center = dot;
+            match self.toward.filter(|_| !self.touched).and_then(|line| bounds([dot, line])) {
+                Some(both) => {
+                    self.cam.fit(both, self.inset);
+                    self.cam.zoom = self.cam.zoom.min(CLOSE);
+                }
+                None => self.cam.center = dot,
+            }
         }
         if g.behind.is_some() {
             self.drive_rev.bump();
@@ -524,7 +544,7 @@ impl Map {
 /// The map filling its parent; `get` finds `m` again in handlers, `on` hears what's done on it.
 pub fn map(p: &'static Palette, m: &Map, v: &View, o: Options, get: Get, on: fn(&mut State, MapEvent)) -> El {
     SHOWN.set(Some(get));
-    let around = bounds(v.points.iter().map(|&w| world(w)));
+    let around = bounds(v.points.iter().map(|&w| world(w))).or_else(|| bounds(m.overlay(v.overlay.as_ref()?).outline.iter().copied()));
     let view = el()
         .key("map")
         .role("application")
@@ -541,6 +561,7 @@ pub fn map(p: &'static Palette, m: &Map, v: &View, o: Options, get: Get, on: fn(
             m.inset = match () {
                 _ if o.search => [24.0, 76.0, 84.0, 84.0],
                 _ if h >= TALL => [24.0, 24.0, 84.0, 84.0],
+                _ if m.column(o) => [24.0, 24.0, 84.0, 24.0],
                 _ => [48.0; 4],
             };
             m.place();
@@ -755,7 +776,7 @@ fn search_box(p: &Palette, m: &Map, search: bool, get: Get) -> El {
         .gap(4.0)
         .pin(Some(12.0), Some(12.0), Some(12.0), None)
         .max_h(m.cam.size[1] - 36.0)
-        .on_layout_tx(move |s: &mut State, [_, _, _, h], _| get(s).reach[0] = h + 12.0)
+        .on_layout_tx(move |s: &mut State, [_, _, _, h], _| get(s).reach[0] = if h > 0.0 { h + 12.0 } else { 0.0 })
         .children(search.then_some(input))
         .children(note)
         .children(list)
@@ -768,6 +789,8 @@ pub fn float_icon(p: &Palette, d: &str, label: String) -> El {
 
 /// The height that has room for all buttons above each other.
 const TALL: f32 = 300.0;
+/// How high they are then.
+const COLUMN: f32 = 3.0 * SIDE + 2.0 * SMALL_GAP;
 
 /// Down the right side, or along the bottom of a map too low for that.
 fn buttons(p: &Palette, m: &Map, o: Options, around: Option<[World; 2]>, get: Get) -> El {
@@ -776,18 +799,18 @@ fn buttons(p: &Palette, m: &Map, o: Options, around: Option<[World; 2]>, get: Ge
         Layer::Streets => t!("layer-satellite"),
     };
     let fit = around.is_some() || !m.drive.borrow().path.is_empty();
-    let tall = m.tall();
-    let buttons = if tall { col() } else { row() };
+    let column = m.column(o);
+    let (buttons, up) = if column { (col(), ((m.cam.size[1] - COLUMN) / 2.0).min(24.0)) } else { (row(), 24.0) };
     // Where there's no room for both, what's at the top stays.
     let buttons = if m.roomy() { buttons } else { buttons.opacity(0.0).inert() };
     buttons
         .gap(SMALL_GAP)
-        .pin(None, None, Some(12.0), Some(24.0))
+        .pin(None, None, Some(12.0), Some(up))
         // A search box at the top evens them out.
         .on_layout_tx(move |s: &mut State, [_, _, _, h], _| {
             let m = get(s);
-            m.reach[1] = h + 24.0;
-            let covered = if o.search || tall { 0.0 } else { m.reach[1] };
+            m.reach[1] = h + up;
+            let covered = if o.search || column { 0.0 } else { m.reach[1] };
             if std::mem::replace(&mut m.cam.covered, covered) != covered {
                 if !m.panned && m.drive.borrow().dot.is_none() {
                     m.fit(None);
@@ -802,5 +825,11 @@ fn buttons(p: &Palette, m: &Map, o: Options, around: Option<[World; 2]>, get: Ge
             m.place();
         }))
         .child(float_icon(p, icons::LOCATE, t!("my-location")).on_press(move |s: &mut State| find_me(s, get, Map::located)))
-        .children(fit.then(|| float_icon(p, icons::FIT, t!("fit-track")).on_press(move |s: &mut State| _ = get(s).fit(around))))
+        .children(fit.then(|| {
+            float_icon(p, icons::FIT, t!("fit-track")).on_press(move |s: &mut State| {
+                let m = get(s);
+                m.touched = true;
+                m.fit(around);
+            })
+        }))
 }

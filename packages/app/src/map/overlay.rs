@@ -11,7 +11,7 @@ use crate::{theme::Palette, track_view::Drawing};
 /// A track's lines in world coordinates, worked out once per track.
 pub struct Overlay {
     pub track: Arc<Track>,
-    outline: Vec<World>,
+    pub outline: Vec<World>,
     sectors: Vec<Vec<World>>,
     /// Ends, and whether it's a start/finish rather than a sector gate.
     gates: Vec<([World; 2], bool)>,
@@ -41,8 +41,9 @@ impl Overlay {
         let shape = stroke(Shape::new(), cam, self.outline.iter().copied(), 8.0, p.map.faint);
         let shape = self.sectors.iter().fold(shape, |s, line| stroke(s, cam, line.iter().copied(), 5.0, p.map.light));
         let shape = self.gates.iter().fold(shape, |s, &([a, b], boundary)| {
-            let (width, color) = if boundary { (4.0, p.map.dark) } else { (3.0, p.map.light) };
-            s.line(cam.screen(a), cam.screen(b), width, LineCap::Butt, color)
+            let line = |s: Shape, width, color| s.line(cam.screen(a), cam.screen(b), width, LineCap::Butt, color);
+            // Edged, to show on dark ground too.
+            if boundary { line(line(s, 8.0, p.map.light), 4.0, p.map.dark) } else { line(s, 3.0, p.map.light) }
         });
         self.arrows.iter().fold(shape, |s, line| stroke(s, cam, line.iter().copied(), 2.0, p.muted))
     }
