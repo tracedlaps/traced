@@ -8,7 +8,7 @@ argument-hint: "[version, e.g. 0.3.0]"
 Two repos: this one (source, `git@github.com:tracedlaps/traced.git`) and the public
 `tracedlaps/tracedlaps` (built site on `main` served by Pages at tracedlaps.com, APKs as GitHub
 Releases). The site's download button links `releases/latest/download/traced.apk`, and the app's
-updater (`packages/mobile/src/update.rs`) installs each release's `.apk` asset, so every release
+updater (`packages/app/src/update.rs`) installs each release's `.apk` asset, so every release
 attaches its APK under exactly that name. What's new lives in `packages/changelog/{en,pt}.md`: the
 site shows `en.md`, and `publish-web.sh` publishes both to tracedlaps.com/changelog/, where the app
 reads its language's before offering the update.
@@ -26,7 +26,7 @@ reads its language's before offering the update.
    drivers, not developers: one `- ` line per user-visible `feat`/`fix` in plain words, internals
    left out, each change on a single line. Done when `cargo test -p changelog` passes and the user
    has approved the entry in every language.
-4. **Bump.** Set `version` in `packages/mobile/Cargo.toml` and run `cargo check -p mobile` to update
+4. **Bump.** Set `version` in `packages/app/Cargo.toml` and run `cargo check -p app` to update
    `Cargo.lock`.
 5. **Commit and tag.** Commit the changelog and bump as `chore: release vX.Y.Z`, tag `vX.Y.Z`, push
    `main` and the tag to `origin`.

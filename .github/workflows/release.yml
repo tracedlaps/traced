@@ -19,7 +19,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - name: Tag matches the app version
-        run: test "v$(grep -m1 '^version' packages/mobile/Cargo.toml | cut -d'"' -f2)" = "$TAG"
+        run: test "v$(grep -m1 '^version' packages/app/Cargo.toml | cut -d'"' -f2)" = "$TAG"
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android, wasm32-unknown-unknown
@@ -41,7 +41,7 @@ jobs:
           TRACED_KEYSTORE_PASS: ${{ secrets.TRACED_KEYSTORE_PASS }}
         run: |
           base64 -d <<< "$TRACED_KEYSTORE_BASE64" > "$TRACED_KEYSTORE"
-          apk=$(packages/mobile/build-android.sh --release --target aarch64-linux-android | tail -1)
+          apk=$(packages/app/build-android.sh --release --target aarch64-linux-android | tail -1)
           tools=$ANDROID_HOME/build-tools/36.0.0
           "$tools"/aapt2 dump badging "$apk" | head -1
           "$tools"/apksigner verify --print-certs "$apk" | grep -q 'CN=Traced, O=tracedlabs'
