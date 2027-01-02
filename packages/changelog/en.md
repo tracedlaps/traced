@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.10.0 - 2027-01-02
+
+- Traced has been rebuilt from the ground up, with a new look. Your tracks, recordings and settings stay as they are.
+- New Live screen: the gap to your best lap runs across the whole screen, green when you're ahead and red when you're behind, and your fastest sectors turn purple.
+- On the way to the start line, Live shows the map with your track and where you are. It goes once you cross the line, so nothing distracts you while you drive; the Live map setting is gone.
+- Turn the phone on its side: every screen now works in landscape, with Live laid out as a dashboard.
+- The speedometer is now a dial, with a mark at your top speed.
+- Draw a track with your finger: choose Free draw in the editor and trace it on the map.
+- Align to road moves a track you've drawn to the middle of the road on OpenStreetMap. You see the result before you keep it.
+- Each lap's speed, elevation and braking zones now have a page of their own.
+- Traced now tells you when location is off or not allowed, and how to fix it.
+- Fixed Traced freezing when you stopped a recording on phones without Google Play Services.
+
 ## 0.9.0 - 2026-10-11
 
 - Track use only: a new notice reminds you Traced is for race tracks and closed areas, never public roads. New installs show it on first start; you'll find it in Settings.

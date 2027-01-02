@@ -1,5 +1,18 @@
 # Novidades
 
+## 0.10.0 - 2027-01-02
+
+- O Traced foi refeito de raiz, com um novo visual. As suas pistas, gravações e definições ficam como estão.
+- Novo ecrã Ao vivo: a diferença para a sua melhor volta ocupa toda a largura do ecrã, a verde quando vai à frente e a vermelho quando vai atrás, e os seus setores mais rápidos ficam a roxo.
+- A caminho da linha de partida, o ecrã Ao vivo mostra o mapa com a pista e a sua posição. O mapa desaparece ao cruzar a linha, para nada o distrair enquanto conduz; a definição Mapa ao vivo deixou de existir.
+- Vire o telemóvel de lado: todos os ecrãs funcionam agora na horizontal, com o Ao vivo disposto como um painel de instrumentos.
+- O velocímetro é agora um mostrador, com uma marca na sua velocidade máxima.
+- Desenhe uma pista com o dedo: escolha Desenho livre no editor e trace-a no mapa.
+- Alinhar à estrada move uma pista desenhada para o meio da estrada no OpenStreetMap. Vê o resultado antes de o guardar.
+- A velocidade, a altitude e as zonas de travagem de cada volta têm agora uma página própria.
+- O Traced avisa agora quando a localização está desligada ou não é permitida, e como resolver.
+- Corrigido o bloqueio do Traced ao parar uma gravação em telemóveis sem os Serviços do Google Play.
+
 ## 0.9.0 - 2026-10-11
 
 - Só para pista: um novo aviso lembra que o Traced é para autódromos e espaços fechados, nunca para a via pública. Aparece no primeiro arranque em novas instalações e está nas Definições.
