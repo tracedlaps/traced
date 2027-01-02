@@ -201,7 +201,7 @@ fn Privacy() -> Element {
         section { class: "policy",
             p { class: "label", "Privacy policy" }
             h2 { "Your laps stay on your phone" }
-            p { class: "intro", "Effective 7 October 2026. Traced has no account, no analytics, no ads and no server of its own. This page covers the Traced app and tracedlaps.com." }
+            p { class: "intro", "Effective 2 January 2027. Traced has no account, no analytics, no ads and no server of its own. This page covers the Traced app and tracedlaps.com." }
 
             h3 { "Who we are" }
             p {
@@ -223,6 +223,7 @@ fn Privacy() -> Element {
             ul {
                 li { b { "Map images" } " from Esri (satellite) and OpenStreetMap (streets). They see which area of the map you're looking at." }
                 li { b { "Place search and street names" } " from OpenStreetMap's Nominatim. It receives what you search for, or the coordinates of the point a street name is looked up for." }
+                li { b { "Align to road" } ", only when you use it: OpenStreetMap's roads, from the public Overpass server (overpass-api.de). It receives the area around the track you're aligning, not the track itself." }
                 li { b { "Update checks" } ", only in the version downloaded from this website: the list of releases from GitHub and what's new from tracedlaps.com. The Google Play version leaves updates to Google Play." }
             }
             p {
