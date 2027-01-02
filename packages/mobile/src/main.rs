@@ -61,7 +61,9 @@ fn main() {
 fn App() -> Element {
     i18n::use_translations();
     // Root-owned, so a recording survives moving between screens.
-    use_context_provider(RecorderCtx::new);
+    let ctx = use_context_provider(RecorderCtx::new);
+    // The map's "my location": the WebView has no geolocation, so it's the GPS's fix.
+    use_context_provider(|| ui::map::Locate(std::rc::Rc::new(move || Box::pin(async move { ctx.locate().await.map(Into::into) }))));
     let tracks = use_signal(storage::load_tracks);
     use_context_provider(|| tracks);
     prefs::use_prefs();

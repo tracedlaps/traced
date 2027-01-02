@@ -8,13 +8,13 @@ use traced_core::{
     timing::best_lap,
     track::{Completed, Lap, Session, Track},
 };
+use ui::map::{Map, View};
 use uuid::Uuid;
 
 use super::{
     lap_time,
     onboarding::Empty,
     icons::HISTORY,
-    map::{Map, View},
     results::Report,
 };
 use crate::{i18n::local_date, recorder::RecorderCtx, storage, units::Units, Route};

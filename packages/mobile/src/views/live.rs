@@ -5,10 +5,10 @@ use traced_core::clock::Clock;
 use dioxus::prelude::*;
 use dioxus_i18n::t;
 use traced_core::{imu::GForceSnapshot, track::LiveStatus};
+use ui::map::{Map, View};
 
 use super::{
     gps_status, lap_time,
-    map::{Map, View},
     track_map::TrackMap,
     Delta,
 };
@@ -52,7 +52,7 @@ pub fn Live() -> Element {
             } else {
                 TrackMap {}
             }
-            if let Some(live) = *ctx.live.read() {
+            if let Some(live) = ctx.live.read().clone() {
                 section { class: "session",
                     match live.status {
                         LiveStatus::Armed => rsx! { p { {t!("waiting-for-start")} } },

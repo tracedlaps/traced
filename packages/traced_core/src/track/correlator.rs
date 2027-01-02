@@ -9,7 +9,7 @@ use crate::{
     clock::Clock,
     gps::GPSFix,
     recorder::FixConsumer,
-    timing::{Progress, Reference},
+    timing::{Pace, Progress, Reference, beat},
 };
 
 /// A longer gap between fixes makes interpolated crossings unreliable: the lap gets `gps_gap`.
@@ -18,7 +18,7 @@ const MAX_GAP: TimeDelta = TimeDelta::seconds(2);
 const REARM_DISTANCE: f64 = 30.0;
 
 /// Deltas are against the reference lap: positive is behind it.
-#[derive(Debug, Default, Clone, Copy, PartialEq)]
+#[derive(Debug, Default, Clone, PartialEq)]
 pub struct LiveSessionSnapshot {
     pub status: LiveStatus,
     pub laps: usize,
@@ -30,6 +30,18 @@ pub struct LiveSessionSnapshot {
     pub delta: Option<TimeDelta>,
     pub last_lap_delta: Option<TimeDelta>,
     pub last_sector_delta: Option<TimeDelta>,
+    /// How each sector went in this lap. The last lap's stay until this one's first is done.
+    pub sectors: Arc<[Option<SectorTime>]>,
+}
+
+/// A sector as just driven.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SectorTime {
+    pub time: TimeDelta,
+    /// Against the reference lap's.
+    pub delta: Option<TimeDelta>,
+    /// `None` with nothing to compare with, or after a GPS gap.
+    pub pace: Option<Pace>,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
@@ -85,7 +97,7 @@ impl Current {
 impl Correlator {
     pub fn new(track: Arc<Track>, reference: Option<Reference>) -> (Self, watch::Receiver<LiveSessionSnapshot>) {
         let best = reference.as_ref().map(|r| r.lap.duration());
-        let (tx, rx) = watch::channel(LiveSessionSnapshot { best, ..Default::default() });
+        let (tx, rx) = watch::channel(LiveSessionSnapshot { best, sectors: vec![None; track.sectors().count()].into(), ..Default::default() });
         let session = Session::new(&track);
         (Self { track, session, reference, tx, state: State::Armed, prev: None, rearmed: false, clock: Clock::default() }, rx)
     }
@@ -152,14 +164,25 @@ impl FixConsumer for Correlator {
         let ref_at = |k: usize| self.reference.as_ref().and_then(|r| Some(*r.lap.crossings().get(k)? - r.lap.crossings()[0]));
         let delta = ref_at(i).filter(|_| i > 0).map(|r| at - lap.crossings[0] - r);
         let sector_delta = i.checked_sub(1).and_then(|j| Some(at - lap.crossings[j] - (ref_at(i)? - ref_at(j)?)));
+        let sector = i.checked_sub(1).zip(last_sector).map(|(k, time)| {
+            let reference = self.reference.as_ref().filter(|_| !lap.gps_gap);
+            (k, SectorTime { time, delta: sector_delta, pace: reference.and_then(|r| Pace::of(time, k, &r.lap, &r.fastest)) })
+        });
         let mut done = None;
         self.state = if i + 1 < self.track.gates_ordered().count() {
             State::InProgress(lap)
         } else {
             let finished = Lap::new(lap.crossings, lap.gps_gap);
             done = Some(finished.duration());
-            if !finished.gps_gap && self.reference.as_ref().is_none_or(|r| finished.duration() < r.lap.duration()) {
-                self.reference = Some(Reference::new(&self.track, finished.clone(), &lap.fixes));
+            if !finished.gps_gap {
+                if self.reference.as_ref().is_none_or(|r| finished.duration() < r.lap.duration()) {
+                    let mut new = Reference::new(&self.track, finished.clone(), &lap.fixes);
+                    if let Some(old) = self.reference.take().filter(|old| old.fastest.len() == new.fastest.len()) {
+                        new.fastest = old.fastest;
+                    }
+                    self.reference = Some(new);
+                }
+                self.reference.iter_mut().for_each(|r| beat(&mut r.fastest, &finished));
             }
             self.session.record(finished);
             match self.track.boundary {
@@ -184,6 +207,9 @@ impl FixConsumer for Correlator {
                 s.last_sector = last_sector;
                 s.last_sector_delta = sector_delta;
                 s.delta = delta;
+            }
+            if let Some((k, sector)) = sector {
+                s.sectors = (0..s.sectors.len()).map(|j| if j == k { Some(sector) } else { s.sectors[j].filter(|_| k > 0) }).collect();
             }
             if done.is_some() {
                 s.laps += 1;
@@ -290,7 +316,7 @@ pub(crate) mod tests {
     fn closed_lap_interpolates_crossings() {
         let (mut c, rx) = Correlator::new(square(&[]), None);
         drive(&mut c, steps(25.0, 485.0));
-        let s = *rx.borrow();
+        let s = rx.borrow().clone();
         assert_eq!((s.laps, s.last_lap), (1, Some(TimeDelta::seconds(40))));
         assert!(matches!(s.status, LiveStatus::InProgress { sector: 0, .. }));
         let laps = laps(c);
@@ -343,7 +369,7 @@ pub(crate) mod tests {
         // First sector (100 m): 12.5 s against 10 s.
         assert!(near(rx.borrow().last_sector_delta, 2.5));
         drive_at(&mut c, 8.0, steps(255.0, 455.0));
-        let s = *rx.borrow();
+        let s = rx.borrow().clone();
         assert!(near(s.last_lap_delta, 10.0) && near(s.delta, 10.0) && near(s.last_sector_delta, 7.5), "{s:?}");
         assert_eq!(s.best, Some(TimeDelta::seconds(40)));
     }
@@ -353,7 +379,7 @@ pub(crate) mod tests {
         let track = square(&[]);
         let (mut c, rx) = Correlator::new(track.clone(), Some(reference(&track, 8.0)));
         drive(&mut c, steps(25.0, 685.0));
-        let s = *rx.borrow();
+        let s = rx.borrow().clone();
         assert!(near(s.last_lap_delta, -10.0), "{s:?}");
         assert_eq!(s.best, Some(TimeDelta::seconds(40)));
         // Second lap, same pace as the new reference.
@@ -364,7 +390,7 @@ pub(crate) mod tests {
     fn a_lap_with_a_gap_never_becomes_the_reference() {
         let (mut c, rx) = Correlator::new(square(&[]), None);
         drive(&mut c, steps(25.0, 205.0).chain(steps(245.0, 685.0)));
-        let s = *rx.borrow();
+        let s = rx.borrow().clone();
         assert_eq!((s.laps, s.best, s.delta, s.last_lap_delta), (1, None, None, None));
     }
 
@@ -377,5 +403,29 @@ pub(crate) mod tests {
         assert_eq!(rx.borrow().status, LiveStatus::Finished);
         let Completed::Run(Some(run)) = c.into_session().completed else { panic!("no run") };
         assert_eq!(run.duration(), TimeDelta::seconds(10));
+    }
+
+    #[test]
+    fn each_sector_says_how_it_went() {
+        let track = square(&[(100.0, 50.0)]);
+        // Sectors of 100 and 300 m, in 10 and 30 s at best; the first was once done in 9 s.
+        let best = reference(&track, 10.0).with_fastest([9, 30].map(TimeDelta::seconds).into());
+        let (mut c, rx) = Correlator::new(track, Some(best));
+        let paces = |rx: &watch::Receiver<LiveSessionSnapshot>| rx.borrow().sectors.iter().map(|s| s.and_then(|s| s.pace)).collect::<Vec<_>>();
+        assert_eq!(paces(&rx), [None, None]);
+        let mut at = 0.0;
+        let mut go = |c: &mut Correlator, from: f64, to: f64, speed: f64| {
+            for s in steps(from, to) {
+                at += 10.0 / speed;
+                c.on_fix(fix(around(s), at));
+            }
+        };
+        go(&mut c, 45.0, 155.0, 10.5);
+        assert_eq!(paces(&rx), [Some(Pace::Ahead), None]);
+        go(&mut c, 165.0, 455.0, 11.0);
+        assert_eq!(paces(&rx), [Some(Pace::Ahead), Some(Pace::Fastest)], "stays as the next lap starts");
+        go(&mut c, 465.0, 555.0, 8.0);
+        assert_eq!(paces(&rx), [Some(Pace::Behind), None]);
+        assert!(rx.borrow().sectors[0].unwrap().delta.is_some_and(|d| d > TimeDelta::zero()));
     }
 }

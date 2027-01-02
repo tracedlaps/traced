@@ -74,7 +74,7 @@ async fn main() {
     if let Some(mut live) = rec.session.clone() {
         tokio::spawn(async move {
             while live.changed().await.is_ok() {
-                let s = *live.borrow();
+                let s = live.borrow().clone();
                 match s.status {
                     LiveStatus::InProgress { sector, .. } => tracing::info!(
                         "Lap {} sector {} (laps done: {}, last: {:?})",

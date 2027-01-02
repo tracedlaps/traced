@@ -1,0 +1,6 @@
+<resources>
+    <!-- theme.rs's LIGHT.bg (DARK.bg in values-night), behind the launch window; a test compares them. -->
+    <color name="bg">#fafaf9</color>
+    <!-- Behind the icon; also on the light launch window, where its pale outline would vanish. -->
+    <color name="icon_bg">#111317</color>
+</resources>

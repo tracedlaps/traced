@@ -4,6 +4,7 @@ pub mod gps;
 pub mod imu;
 pub mod recorder;
 pub mod speedometer;
+#[cfg(feature = "native")]
 pub mod store;
 pub mod timing;
 pub mod track;

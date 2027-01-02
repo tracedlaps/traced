@@ -1,4 +1,4 @@
-//! Translations: one Fluent file per language in `i18n/`, the device's unless another is chosen.
+//! Translations: one Fluent file per language in `ui/i18n/`, the device's unless another is chosen.
 
 use chrono::{DateTime, Local, Utc};
 use dioxus_i18n::prelude::*;
@@ -15,8 +15,8 @@ pub fn use_translations() {
     use_init_i18n(|| {
         I18nConfig::new(Language::load().id())
             .with_fallback(langid!("en"))
-            .with_locale((langid!("en"), include_str!("../i18n/en.ftl")))
-            .with_locale((langid!("pt"), include_str!("../i18n/pt.ftl")))
+            .with_locale((langid!("en"), ui::EN))
+            .with_locale((langid!("pt"), ui::PT))
     });
 }
 
@@ -48,12 +48,12 @@ mod tests {
 
     #[test]
     fn every_key_is_in_english() {
-        let en = keys(include_str!("../i18n/en.ftl"));
-        let pt = keys(include_str!("../i18n/pt.ftl"));
+        let en = keys(ui::EN);
+        let pt = keys(ui::PT);
         assert!(pt.is_subset(&en), "not in en.ftl: {:?}", pt.difference(&en));
 
         let mut used = BTreeSet::new();
-        for file in fs::read_dir("src/views").unwrap() {
+        for file in fs::read_dir("src/views").unwrap().chain(fs::read_dir("../ui/src").unwrap()) {
             let src = fs::read_to_string(file.unwrap().path()).unwrap();
             // `t!("`, but not `format!("`.
             let calls = src.match_indices("t!(\"").filter(|&(i, _)| !src[..i].ends_with(char::is_alphanumeric));

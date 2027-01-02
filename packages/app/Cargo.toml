@@ -1,0 +1,46 @@
+[package]
+name = "app"
+version = "0.9.0"
+edition = "2024"
+license.workspace = true
+publish = false
+
+[lib]
+name = "traced_app"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+rune = { workspace = true }
+rune-i18n = { workspace = true }
+traced_core = { workspace = true }
+changelog = { workspace = true }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"] }
+futures = "0.3"
+chrono = { version = "0.4", features = ["unstable-locales"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+uuid = "1.26.1"
+geo = "0.33.1"
+tracing = { workspace = true }
+# Map tiles everywhere; on the desktop also the update check and place search.
+ureq = "3"
+# The share card: SVG to PNG.
+resvg = { version = "0.48.1", default-features = false, features = ["text"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"
+async-stream = "0.3"
+tracing-subscriber = { workspace = true }
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+dirs = "7.0.0"
+rfd = { version = "0.17.2", default-features = false, features = ["xdg-portal"] }
+
+[build-dependencies]
+rune-i18n = { workspace = true, features = ["codegen"] }
+fluent-syntax = "0.12"
+serde_json = "1"
+
+[features]
+# Google Play build: Play forbids self-updating, so no GitHub update check or installer.
+play = []

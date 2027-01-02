@@ -1,9 +1,10 @@
+pub mod align;
 pub(crate) mod correlator;
 pub mod export;
 pub mod import;
 mod session;
 pub mod trace;
-pub use correlator::{Correlator, LiveSessionSnapshot, LiveStatus};
+pub use correlator::{Correlator, LiveSessionSnapshot, LiveStatus, SectorTime};
 pub use session::{Completed, Lap, Run, Session};
 
 use geo::{Coord, Densify, Euclidean, InterpolateLine, Length, Line, Point, coord};

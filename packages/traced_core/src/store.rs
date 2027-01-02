@@ -12,7 +12,7 @@ use crate::{
     imu::{Alignment, GForces, ImuSample},
     recorder::RecordingSummary,
     speedometer::SpeedometerSnapshot,
-    timing::{Reference, best_lap},
+    timing::{Reference, best_lap, fastest_sectors},
     track::{Session, Track, TrackBuildError, TrackBuilder},
 };
 
@@ -418,7 +418,8 @@ impl Store {
     pub fn reference(&self, track: &Track) -> Result<Option<Reference>, StoreError> {
         let recordings = self.recordings()?;
         let Some((id, lap)) = best_lap(&recordings, track.uuid) else { return Ok(None) };
-        Ok(Some(Reference::new(track, lap.clone(), &self.fixes(id)?)))
+        let fastest = fastest_sectors(&recordings, track.uuid, lap);
+        Ok(Some(Reference::new(track, lap.clone(), &self.fixes(id)?).with_fastest(fastest)))
     }
 
     /// The phone's alignment in its mount as the latest recording that found one left it.
